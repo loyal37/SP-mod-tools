@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0.0",
+	"FriendlyName": "SP Blueprint Toggle Tool",
+	"Description": "Editor tools for generating Blueprint toggles, assigning skeletal mesh slot materials, building four-texture material instances, and exporting selected cooked assets.",
+	"Category": "SP Mod Tools",
+	"CreatedBy": "loyal37",
+	"CreatedByURL": "https://github.com/loyal37",
+	"EnabledByDefault": false,
+	"CanContainContent": false,
+	"Plugins": [
+		{
+			"Name": "Interchange",
+			"Enabled": true
+		}
+	],
+	"Modules": [
+		{
+			"Name": "SPBlueprintToggleTool",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}
