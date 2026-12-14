@@ -1,0 +1,51 @@
+# SP Blueprint Toggle Tool
+
+Build character appearance controls for SilverPalace in Unreal Editor. The plugin generates Animation Blueprints that switch material sections, textures, and materials. You can bind keys, save selections, and keep custom mesh slots visible in the open world and team preview.
+
+**[Download v1.1.2 for Win64](https://github.com/loyal37/SP-mod-tools/releases/download/v1.1.2/SPBlueprintToggleTool-1.1.2-UE5.4-Win64.zip)** · [Release notes](https://github.com/loyal37/SP-mod-tools/releases/tag/v1.1.2) · [Full plugin guide](SPBlueprintToggleTool/README.md)
+
+## Install
+
+The prebuilt plugin targets **Unreal Engine 5.4.4 on Windows x64** (Build ID `33043543`). It uses Unreal Engine's built-in Interchange plugin.
+
+1. Close Unreal Editor and download the Win64 ZIP from the release.
+2. Extract the `SPBlueprintToggleTool` folder into `<Project>/Plugins/SP mod tools/`. When upgrading, replace the previous plugin folder.
+3. Open the project, go to **Edit > Plugins**, enable **SP Blueprint Toggle Tool**, and restart the editor.
+4. Open **Tools > SP Blueprint Toggle Tool**.
+
+The plugin descriptor should be at `<Project>/Plugins/SP mod tools/SPBlueprintToggleTool/SPBlueprintToggleTool.uplugin`. If your editor reports a build mismatch, rebuild the plugin from source with the Win64 C++ toolchain for your engine build.
+
+## Upgrade an existing character
+
+Version 1.1.2 automatically adds the **formation preview fix** when you apply a slot visibility rule. If a character works in the open world but its body disappears in the team preview, open **Slot Visibility**, keep the existing rules, and click **Apply**. Save the Animation Blueprint, recook it, and include it in the updated mod. Installing the editor plugin alone leaves previously cooked assets unchanged.
+
+The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds and enables post-processing only if the same instance is still attached and disabled. All managed slots share this step. **Reset all** followed by **Apply** removes the rules and the fix together.
+
+## Set up a character
+
+1. In **Settings**, select the character folder and its Animation Blueprint. For a new character, choose **Create AnimBP + SaveGame and bind Skeletal Mesh**.
+2. Check that the Animation Blueprint previews the intended mesh and that the mesh uses it as its **Post Process Anim Blueprint**.
+3. For keyboard control, select a SaveGame Blueprint and generate a **Material visibility** switch or compile a **Toggle Tree** for the target material IDs.
+4. Open **Slot Visibility**, choose a mode for each slot, and click **Apply**. Give each managed slot a unique name.
+5. Save the changed assets. Cook the mesh and Animation Blueprint, including the SaveGame Blueprint when using toggles. Use **Cooked assets** to export the files for packaging.
+
+| Slot mode | When to use it |
+| --- | --- |
+| Game | Leave the slot under its existing game and toggle logic. |
+| Always show | Restore a slot whenever it becomes hidden, even after a key press. |
+| Always hide | Hide a slot whenever it becomes visible. |
+| Follow toggle | Keep the slot in sync with a generated key switch or the full path through a toggle tree. |
+
+For example, choose **Always show** for a custom `Body` slot that should stay visible. If a key should also be able to hide it, generate a visibility switch for that slot and choose **Follow toggle**.
+
+## More tools
+
+| Task | Guide |
+| --- | --- |
+| Cycle groups of material sections with a single key | [Material group cycles](SPBlueprintToggleTool/README.md#material-group-cycles) |
+| Build nested switches for outfit variations | [Toggle Tree](SPBlueprintToggleTool/README.md#toggle-tree) |
+| Assign materials to multiple mesh slots | [Slot Materials](SPBlueprintToggleTool/README.md#slot-materials) |
+| Build a material instance from four textures | [Material Instance](SPBlueprintToggleTool/README.md#material-instance-tool) |
+| Adjust LightMap and ID texture channels | [RGB channel tuner](SPBlueprintToggleTool/README.md#rgb-channel-tuner) |
+| Export cooked assets with their folder structure | [Cooked asset export](SPBlueprintToggleTool/README.md#cooked-asset-export) |
+| Automate editor tasks with Python | [Script library](SPBlueprintToggleTool/README.md#script-library) |

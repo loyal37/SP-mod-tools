@@ -52,7 +52,7 @@ The character picker starts at `/Game/ArtRes/CharRes/Hero`. Selecting `Rosy/Defa
 In `Texture switch` mode, `Analyze` next to `Material Slot(s)` analyzes the current AnimBP's preview skeletal mesh and groups the slots that use the same material. Picking a group fills in all of its slot IDs and the `Source Material`. The group list shows each material's thumbnail.
 When picking `Texture 1/2/...`, the texture list is limited to the character folder chosen in `Settings` and its subfolders, so textures of other characters are not picked by mistake.
 
-### Slot Visibility / 槽位显隐
+### Slot Visibility
 
 1. Select the Animation Blueprint in **Settings**. Set its preview mesh to the character mesh and bind it as the mesh's Post Process Anim Blueprint.
 2. To follow a key or tree, first generate a **Material visibility** switch or compile a **Toggle Tree** visibility part for that material ID. Material and texture swaps alone have no visibility state.
@@ -60,10 +60,10 @@ When picking `Texture 1/2/...`, the texture list is limited to the character fol
 
 | Mode | Effect |
 | --- | --- |
-| 游戏控制 / Game | Removes the correction for this slot. Existing toggle nodes remain active. |
-| 始终显示 / Always show | Restores a hidden slot, including after a toggle hides it. |
-| 始终隐藏 / Always hide | Hides a slot when it becomes visible. |
-| 跟随切换 / Follow toggle | Uses the existing switch state or the full path of parent and child states in the tree. Conflicting switches are rejected. |
+| Game | Removes the correction for this slot. Existing toggle nodes remain active. |
+| Always show | Restores a hidden slot, including after a toggle hides it. |
+| Always hide | Hides a slot when it becomes visible. |
+| Follow toggle | Uses the existing switch state or the full path of parent and child states in the tree. Conflicting switches are rejected. |
 
 Click **Apply** to rebuild and compile the Animation Blueprint. Undo is available. Save the changed assets manually and cook the mesh and Animation Blueprint together. Include the SaveGame Blueprint when using toggles. To clear all corrections, choose **Reset all** and apply.
 
@@ -71,7 +71,7 @@ The generated nodes look up each slot by name on the owning mesh during animatio
 
 The mesh must run the Animation Blueprint for corrections to take effect. A stopped animation update, a hidden component or a missing mesh cannot be fixed by section visibility.
 
-#### Formation preview / 编队修复
+#### Formation preview
 
 Applying any **Always show**, **Always hide** or **Follow toggle** rule automatically includes the formation preview fix. All slots share one branch. Choosing **Reset all** and applying removes the branch along with the rules. For older Animation Blueprints that lack the fix, reapply the existing rules, save and recook the Animation Blueprint.
 
