@@ -2,7 +2,7 @@
 
 Build character appearance controls for SilverPalace in Unreal Editor. The plugin generates Animation Blueprints that switch material sections, textures, and materials. You can bind keys, save selections, and keep custom mesh slots visible in the open world and team preview.
 
-**[Download v1.1.2 for Win64](https://github.com/loyal37/SP-mod-tools/releases/download/v1.1.2/SPBlueprintToggleTool-1.1.2-UE5.4-Win64.zip)** · [Release notes](https://github.com/loyal37/SP-mod-tools/releases/tag/v1.1.2) · [Full plugin guide](SPBlueprintToggleTool/README.md)
+**[Download v1.1.3 for Win64](https://github.com/loyal37/SP-mod-tools/releases/download/v1.1.3/SPBlueprintToggleTool-1.1.3-UE5.4-Win64.zip)** · [Release notes](https://github.com/loyal37/SP-mod-tools/releases/tag/v1.1.3) · [Full plugin guide](SPBlueprintToggleTool/README.md)
 
 ## Install
 
@@ -17,7 +17,9 @@ The plugin descriptor should be at `<Project>/Plugins/SP mod tools/SPBlueprintTo
 
 ## Upgrade an existing character
 
-Version 1.1.2 automatically adds the **formation preview fix** when you apply a slot visibility rule. If a character works in the open world but its body disappears in the team preview, open **Slot Visibility**, keep the existing rules, and click **Apply**. Save the Animation Blueprint, recook it, and include it in the updated mod. Installing the editor plugin alone leaves previously cooked assets unchanged.
+With **v1.1.3**, compile each affected **Toggle Tree** once to refresh slot visibility and repair missing panel click connections. If you moved a part between options or changed the option layout, rescan and regenerate its SP panel so the ON/OFF direction matches. Save the changed Blueprints and recook them. Installing the plugin alone leaves previously cooked assets unchanged.
+
+The **formation preview fix** introduced in v1.1.2 is applied automatically with slot visibility rules. If a character works in the open world but its body disappears in the team preview, open **Slot Visibility**, keep the existing rules, and click **Apply**. Save the Animation Blueprint, recook it, and include it in the updated mod.
 
 The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds and enables post-processing only if the same instance is still attached and disabled. All managed slots share this step. **Reset all** followed by **Apply** removes the rules and the fix together.
 
@@ -36,7 +38,7 @@ The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds
 | Always hide | Hide a slot whenever it becomes visible. |
 | Follow toggle | Keep the slot in sync with a generated key switch or the full path through a toggle tree. |
 
-Starting with the 1.1.3 source build, compiling a **Toggle Tree** automatically changes **Always show** to **Follow toggle** for slots connected to a switch option. For example, connect `Body` to Option 2 and select an empty Option 1 as the initial option to start hidden. A saved character state takes precedence over that initial option. For a standalone visibility switch, choose **Follow toggle** manually.
+Compiling a **Toggle Tree** automatically changes **Always show** to **Follow toggle** for slots connected to a switch option. For example, connect `Body` to Option 2 and select an empty Option 1 as the initial option to start hidden. A saved character state takes precedence over that initial option. For a standalone visibility switch, choose **Follow toggle** manually.
 
 Compiling the tree also reconnects existing SP panel buttons to their key handlers when the panel row and variable match. If you change the option layout, rescan and regenerate the panel so its labels and ON/OFF direction match the tree.
 
