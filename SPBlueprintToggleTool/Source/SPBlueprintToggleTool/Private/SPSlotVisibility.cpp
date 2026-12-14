@@ -395,8 +395,7 @@ namespace SPSlotVisibility
 		}
 	}
 
-	static bool Replace(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error,
-		bool bEnableFormation, bool& bChanged)
+	static bool Replace(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error, bool& bChanged)
 	{
 		Error.Reset();
 		bChanged = false;
@@ -423,7 +422,7 @@ namespace SPSlotVisibility
 				Old.Add(Node);
 			}
 		}
-		if (Old.IsEmpty() && Plans.IsEmpty() && !bEnableFormation)
+		if (Old.IsEmpty() && Plans.IsEmpty())
 		{
 			return true;
 		}
@@ -458,7 +457,8 @@ namespace SPSlotVisibility
 				Connect(Update, Entry, Builder.Result, TEXT("Update slot visibility"));
 			}
 		}
-		if (bEnableFormation && Builder.Result.Errors.IsEmpty())
+		// One formation branch serves all active slots. Reset removes it with the last rule.
+		if (!Plans.IsEmpty() && Builder.Result.Errors.IsEmpty())
 		{
 			Builder.BuildFormation(Y);
 		}
@@ -484,14 +484,9 @@ USkeletalMesh* FSPSlotVisibility::PreviewMesh(UAnimBlueprint* Blueprint)
 	return !Mesh && Blueprint->TargetSkeleton ? Blueprint->TargetSkeleton->GetPreviewMesh(true) : Mesh;
 }
 
-bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibilityRule>& OutRules, FString& Error,
-	bool* bOutEnableFormation)
+bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibilityRule>& OutRules, FString& Error)
 {
 	OutRules.Reset();
-	if (bOutEnableFormation)
-	{
-		*bOutEnableFormation = false;
-	}
 	Error.Reset();
 	UEdGraph* Graph = Blueprint ? FBlueprintEditorUtils::FindEventGraph(Blueprint) : nullptr;
 	if (!Graph)
@@ -501,10 +496,6 @@ bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibility
 	}
 	for (const UEdGraphNode* Node : Graph->Nodes)
 	{
-		if (bOutEnableFormation && Node && Node->IsA<UEdGraphNode_Comment>() && Node->NodeComment == SPSlotVisibility::FormationTag)
-		{
-			*bOutEnableFormation = true;
-		}
 		if (Node && Node->IsA<UEdGraphNode_Comment>() && Node->NodeComment.StartsWith(SPSlotVisibility::RulePrefix))
 		{
 			if (!SPSlotVisibility::ParseRule(Node->NodeComment, OutRules.AddDefaulted_GetRef()))
@@ -517,12 +508,11 @@ bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibility
 	return true;
 }
 
-bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error,
-	bool bEnableFormation)
+bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("SPSlotVisibility", "Apply", "Update SP slot visibility"));
 	bool bChanged = false;
-	if (!SPSlotVisibility::Replace(Blueprint, Rules, Error, bEnableFormation, bChanged))
+	if (!SPSlotVisibility::Replace(Blueprint, Rules, Error, bChanged))
 	{
 		return false;
 	}
@@ -547,8 +537,7 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		return true;
 	}
 	TArray<FSPSlotVisibilityRule> Rules;
-	bool bEnableFormation = false;
-	if (!Read(Blueprint, Rules, Error, &bEnableFormation))
+	if (!Read(Blueprint, Rules, Error))
 	{
 		return false;
 	}
@@ -558,5 +547,5 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		return true;
 	}
 	bool bChanged = false;
-	return SPSlotVisibility::Replace(Blueprint, Rules, Error, bEnableFormation, bChanged);
+	return SPSlotVisibility::Replace(Blueprint, Rules, Error, bChanged);
 }

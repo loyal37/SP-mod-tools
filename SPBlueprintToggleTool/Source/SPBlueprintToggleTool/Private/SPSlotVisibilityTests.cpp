@@ -184,26 +184,26 @@ namespace SPSlotVisibilityTests
 	}
 
 	static bool CheckGraph(FAutomationTestBase& Test, UAnimBlueprint* Anim,
-		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls, bool bFormation)
+		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls)
 	{
 		FString Error;
 		Test.TestTrue(TEXT("Visibility Blueprint compiles"), Anim->Status != BS_Error);
 		TArray<FSPSlotVisibilityRule> Saved;
-		bool bSavedFormation = !bFormation;
-		if (!FSPSlotVisibility::Read(Anim, Saved, Error, &bSavedFormation))
+		if (!FSPSlotVisibility::Read(Anim, Saved, Error))
 		{
 			Test.AddError(TEXT("Read failed: ") + Error);
 			return false;
 		}
 		const FCalls Calls = Inspect(Test, Anim);
-		Test.TestEqual(TEXT("Read returns the formation setting"), bSavedFormation, bFormation);
-		Test.TestEqual(TEXT("Only formation checks post-processing"), Calls.PostProcessQueries > 0, bFormation);
-		Test.TestEqual(TEXT("Formation has exactly one setter when enabled"), Calls.PostProcessWrites, bFormation ? 1 : 0);
+		const auto Managed = Rules.FilterByPredicate([](const FSPSlotVisibilityRule& Rule) { return Rule.Mode != EMode::Game; });
+		const int32 ExpectedFormation = Managed.IsEmpty() ? 0 : 1;
+		Test.TestEqual(TEXT("Managed slots share one post-process check"), Calls.PostProcessQueries, ExpectedFormation);
+		Test.TestEqual(TEXT("Managed slots share one formation fix"), Calls.PostProcessWrites, ExpectedFormation);
 		Test.TestEqual(TEXT("Original toggle writes survive"), Calls.Original, ExpectedOriginalCalls);
-		Test.TestEqual(TEXT("One saved entry per managed slot"), Saved.Num(), Rules.Num());
-		Test.TestEqual(TEXT("One query per managed slot on LOD 0"), Calls.Queries.Num(), Rules.Num());
-		Test.TestEqual(TEXT("One write per managed slot on LOD 0"), Calls.Writes.Num(), Rules.Num());
-		for (const FSPSlotVisibilityRule& Rule : Rules)
+		Test.TestEqual(TEXT("One saved entry per managed slot"), Saved.Num(), Managed.Num());
+		Test.TestEqual(TEXT("One query per managed slot on LOD 0"), Calls.Queries.Num(), Managed.Num());
+		Test.TestEqual(TEXT("One write per managed slot on LOD 0"), Calls.Writes.Num(), Managed.Num());
+		for (const FSPSlotVisibilityRule& Rule : Managed)
 		{
 			Test.TestTrue(TEXT("Read preserves slot name, ID and mode"), Saved.ContainsByPredicate([&Rule](const FSPSlotVisibilityRule& Entry)
 			{
@@ -215,16 +215,16 @@ namespace SPSlotVisibilityTests
 	}
 
 	static bool ApplyAndCheck(FAutomationTestBase& Test, UAnimBlueprint* Anim,
-		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls, bool bFormation = false)
+		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls)
 	{
 		FString Error;
-		if (!FSPSlotVisibility::Apply(Anim, Rules, Error, bFormation))
+		if (!FSPSlotVisibility::Apply(Anim, Rules, Error))
 		{
 			Test.AddError(TEXT("Apply failed: ") + Error);
 			return false;
 		}
 		FKismetEditorUtilities::CompileBlueprint(Anim);
-		return CheckGraph(Test, Anim, Rules, ExpectedOriginalCalls, bFormation);
+		return CheckGraph(Test, Anim, Rules, ExpectedOriginalCalls);
 	}
 }
 
@@ -306,7 +306,7 @@ bool FSPSlotVisibilityFormationTest::RunTest(const FString& Parameters)
 	using namespace SPSlotVisibilityTests;
 	FFixture Fixture;
 	UAnimBlueprint* Anim = Fixture.Anim.Get();
-	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !CheckGraph(*this, Anim, {}, 0, false))
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !CheckGraph(*this, Anim, {}, 0))
 	{
 		return false;
 	}
@@ -318,20 +318,20 @@ bool FSPSlotVisibilityFormationTest::RunTest(const FString& Parameters)
 	FSPBlueprintToggleGeneratorResult Result;
 	UEdGraphNode* Manual = SPToggleGenerator::SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"),
 		FVector2D(420, 0), Result);
-	if (!TestNotNull(TEXT("User-authored node"), Manual) || !ApplyAndCheck(*this, Anim, {}, 0, true))
+	const TArray<FSPSlotVisibilityRule> Mixed = { { TEXT("Body"), 1, EMode::Game }, { TEXT("Dress"), 2, EMode::AlwaysHide } };
+	if (!TestNotNull(TEXT("User-authored node"), Manual) || !ApplyAndCheck(*this, Anim, Mixed, 0))
 	{
 		return false;
 	}
-	const int32 StandaloneNodes = Graph->Nodes.Num();
-	if (!ApplyAndCheck(*this, Anim, {}, 0, true))
+	const int32 NodeCount = Graph->Nodes.Num();
+	if (!ApplyAndCheck(*this, Anim, Mixed, 0))
 	{
 		return false;
 	}
-	TestEqual(TEXT("Reapplying formation adds no duplicate nodes"), Graph->Nodes.Num(), StandaloneNodes);
-	const TArray<FSPSlotVisibilityRule> Body = { { TEXT("Body"), 1, EMode::AlwaysShow } };
-	return ApplyAndCheck(*this, Anim, Body, 0, true)
-		&& ApplyAndCheck(*this, Anim, Body, 0, false)
-		&& TestTrue(TEXT("Disabling formation preserves the user-authored node"), Graph->Nodes.Contains(Manual));
+	TestEqual(TEXT("Reapplying formation adds no duplicate nodes"), Graph->Nodes.Num(), NodeCount);
+	const TArray<FSPSlotVisibilityRule> Reset = { { TEXT("Body"), 1, EMode::Game }, { TEXT("Dress"), 2, EMode::Game } };
+	return ApplyAndCheck(*this, Anim, Reset, 0)
+		&& TestTrue(TEXT("Resetting all slots preserves the user-authored node"), Graph->Nodes.Contains(Manual));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -345,14 +345,16 @@ bool FSPSlotVisibilityFormationRuntimeTest::RunTest(const FString& Parameters)
 	FFixture Fixture;
 	UAnimBlueprint* Anim = Fixture.Anim.Get();
 	USkeletalMesh* Source = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
-	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Engine mesh"), Source))
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Engine mesh"), Source)
+		|| !TestTrue(TEXT("Engine mesh has a material slot"), !Source->GetMaterials().IsEmpty()))
 	{
 		return false;
 	}
 	USkeletalMesh* Mesh = DuplicateObject<USkeletalMesh>(Source, Fixture.Package);
+	Mesh->GetMaterials()[0].MaterialSlotName = TEXT("FormationBody");
 	Anim->TargetSkeleton = Mesh->GetSkeleton();
 	Anim->SetPreviewMesh(Mesh, false);
-	if (!ApplyAndCheck(*this, Anim, {}, 0, true))
+	if (!ApplyAndCheck(*this, Anim, { { TEXT("FormationBody"), 0, EMode::AlwaysShow } }, 0))
 	{
 		return false;
 	}
@@ -591,7 +593,7 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 
 	const TArray<FSPSlotVisibilityRule> Follow = { { TEXT("Body"), 1, EMode::FollowToggle }, { TEXT("Dress"), 2, EMode::FollowToggle } };
 	// Two states in each classic initialize/update handler, plus the tree's Apply.
-	if (!ApplyAndCheck(*this, Anim, Follow, 5) || !ApplyAndCheck(*this, Anim, Follow, 5, true))
+	if (!ApplyAndCheck(*this, Anim, Follow, 5))
 	{
 		return false;
 	}
@@ -614,8 +616,8 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 		AddError(Refreshed.ToDisplayString());
 		return false;
 	}
-	// Inspect each automatic refresh before another Apply can repair a lost option.
-	if (!CheckDressPath(*this, Anim, 1) || !CheckGraph(*this, Anim, Follow, 5, true))
+	// Check that each automatic refresh preserves the formation branch without another Apply.
+	if (!CheckDressPath(*this, Anim, 1) || !CheckGraph(*this, Anim, Follow, 5))
 	{
 		return false;
 	}
@@ -628,8 +630,8 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 		AddError(AnotherSwitch.ToDisplayString());
 		return false;
 	}
-	return CheckGraph(*this, Anim, Follow, 9, true)
-		&& ApplyAndCheck(*this, Anim, Follow, 9, false)
+	return CheckGraph(*this, Anim, Follow, 9)
+		&& ApplyAndCheck(*this, Anim, Follow, 9)
 		&& ApplyAndCheck(*this, Anim, {}, 9);
 }
 

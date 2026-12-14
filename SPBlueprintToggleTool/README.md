@@ -1,6 +1,6 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.1 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.2 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
@@ -73,9 +73,9 @@ The mesh must run the Animation Blueprint for corrections to take effect. A stop
 
 #### Formation preview / 编队修复
 
-If the body disappears in the team preview, open **Slot Visibility** and check **编队修复** beside **Reset all**. Leave the desired slot modes in place, click **Apply**, then save and recook the Animation Blueprint. This option is off by default. Uncheck it and apply again to remove the extra branch without changing the slot rules. **Reset all** also clears this option.
+Applying any **Always show**, **Always hide** or **Follow toggle** rule automatically includes the formation preview fix. All slots share one branch. Choosing **Reset all** and applying removes the branch along with the rules. For older Animation Blueprints that lack the fix, reapply the existing rules, save and recook the Animation Blueprint.
 
-The branch runs at animation initialization only for an actor whose class name is exactly `SPPresentalRole`. It waits 0.1 seconds of world time and checks that the original post-process instance is still attached and disabled. It then attempts to enable post-processing once per instance. This also works independently of the selected slot modes. The branch cannot run if the game never creates the animation instance or if world time stays paused. It does not continually override a later decision to disable post-processing.
+The branch runs at animation initialization only for an actor whose class name is exactly `SPPresentalRole`. It waits 0.1 seconds of world time and checks that the original post-process instance is still attached and disabled. It then attempts to enable post-processing once per instance. The branch cannot run if the game never creates the animation instance or if world time stays paused. It does not continually override a later decision to disable post-processing.
 
 ### Material group cycles
 

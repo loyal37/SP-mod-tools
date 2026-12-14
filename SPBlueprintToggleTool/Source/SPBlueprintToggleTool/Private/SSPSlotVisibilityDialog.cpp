@@ -12,7 +12,6 @@
 #include "SPSlotVisibility.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
-#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -31,7 +30,6 @@ namespace SPSlotVisibilityDialog
 		TWeakObjectPtr<USkeletalMesh> Mesh;
 		TWeakPtr<SWindow> Window;
 		TSharedPtr<STextBlock> Feedback;
-		TSharedPtr<SCheckBox> EnableFormation;
 		TArray<TSharedPtr<FString>> Options;
 		TArray<TSharedPtr<STextComboBox>> Boxes;
 		TArray<FName> Names;
@@ -67,7 +65,7 @@ namespace SPSlotVisibilityDialog
 				return FReply::Handled();
 			}
 			FString Error;
-			if (!FSPSlotVisibility::Apply(Blueprint.Get(), Rules, Error, EnableFormation->IsChecked()))
+			if (!FSPSlotVisibility::Apply(Blueprint.Get(), Rules, Error))
 			{
 				Feedback->SetText(FText::FromString(Error));
 				return FReply::Handled();
@@ -94,8 +92,7 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 	}
 	TArray<FSPSlotVisibilityRule> Stored;
 	FString Error;
-	bool bEnableFormation = false;
-	if (!FSPSlotVisibility::Read(Anim, Stored, Error, &bEnableFormation))
+	if (!FSPSlotVisibility::Read(Anim, Stored, Error))
 	{
 		ShowPanelError(FText::FromString(Error));
 		return FReply::Handled();
@@ -225,19 +222,9 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 						{
 							Box->SetSelectedItem(State->Options[0]);
 						}
-						State->EnableFormation->SetIsChecked(ECheckBoxState::Unchecked);
 						State->Feedback->SetText(FText::GetEmpty());
 						return FReply::Handled();
 					})
-				]
-				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(16, 0, 8, 0)
-				[
-					SAssignNew(State->EnableFormation, SCheckBox)
-					.IsChecked(bEnableFormation ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-					.ToolTipText(LOCTEXT("FormationHint", "仅对编队展示角色（SPPresentalRole）延时尝试开启一次后处理动画蓝图，让槽位显隐规则生效。"))
-					[
-						SNew(STextBlock).Text(LOCTEXT("EnableFormation", "编队修复"))
-					]
 				]
 				+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).Padding(0, 0, 8, 0)
 				[
