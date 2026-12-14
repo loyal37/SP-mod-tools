@@ -7,6 +7,7 @@
 #include "GraphEditorSettings.h"
 #include "SPToggleGraph.h"
 #include "SPToggleGraphNodes.h"
+#include "SPTextureParameterMenu.h"
 #include "Engine/Texture.h"
 #include "Materials/MaterialInterface.h"
 #include "PropertyCustomizationHelpers.h"
@@ -591,52 +592,19 @@ USPToggleGraphNode_TextureSwitch* SSPToggleGraphNode_TextureSwitch::GetTextureSw
 TSharedRef<SWidget> SSPToggleGraphNode_TextureSwitch::MakeParameterMenu() const
 {
 	USPToggleGraphNode_TextureSwitch* Node = GetTextureSwitch();
-	const TArray<FName> Candidates = Node ? Node->GetCandidateParameters() : TArray<FName>();
-	if (Candidates.IsEmpty())
+	if (!Node)
 	{
-		return SNew(SBox)
-			.Padding(8.0f)
-			.MaxDesiredWidth(320.0f)
-			[
-				SNew(STextBlock)
-				.AutoWrapText(true)
-				.Text(LOCTEXT("NoParameters", "Connect parts to the Target inputs to list the texture parameters their materials share, or type a parameter name."))
-			];
+		return SNullWidget::NullWidget;
 	}
 	TWeakObjectPtr<USPToggleGraphNode_TextureSwitch> WeakNode = Node;
-	TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
-	for (const FName Candidate : Candidates)
-	{
-		Rows->AddSlot()
-			.AutoHeight()
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-				.OnClicked_Lambda([WeakNode, Candidate]()
-				{
-					if (WeakNode.IsValid())
-					{
-						WeakNode->SetParameterNameInline(Candidate.ToString());
-					}
-					FSlateApplication::Get().DismissAllMenus();
-					return FReply::Handled();
-				})
-				[
-					SNew(STextBlock)
-					.Font(FieldFont())
-					.Text(FText::FromName(Candidate))
-				]
-			];
-	}
-	return SNew(SBox)
-		.MaxDesiredHeight(360.0f)
-		[
-			SNew(SScrollBox)
-			+ SScrollBox::Slot()
-			[
-				Rows
-			]
-		];
+	return SPTextureParameterMenu::Make(Node->GetCandidateParameters(), Node->ParameterName,
+		[WeakNode](const FString& Name)
+		{
+			if (WeakNode.IsValid())
+			{
+				WeakNode->SetParameterNameInline(Name);
+			}
+		});
 }
 
 TSharedRef<SWidget> SSPToggleGraphNode_TextureSwitch::CreateFieldsArea()
@@ -666,9 +634,9 @@ TSharedRef<SWidget> SSPToggleGraphNode_TextureSwitch::CreateFieldsArea()
 				MakeTextField(
 					LOCTEXT("ParameterField", "Parameter:"),
 					TAttribute<FText>::CreateLambda([WeakNode]() { return WeakNode.IsValid() ? FText::FromString(WeakNode->ParameterName) : FText::GetEmpty(); }),
-					LOCTEXT("ParameterHint", "e.g. BaseColor"),
+					LOCTEXT("ParameterHint", "e.g. BaseMap"),
 					[WeakNode](const FString& Value) { if (WeakNode.IsValid()) { WeakNode->SetParameterNameInline(Value); } },
-					LOCTEXT("ParameterTooltip", "Texture parameter set on every target. The list shows the texture parameters all connected materials have."))
+					LOCTEXT("ParameterTooltip", "Choose a common texture parameter or enter a name shared by every target material."))
 			]
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
@@ -676,7 +644,7 @@ TSharedRef<SWidget> SSPToggleGraphNode_TextureSwitch::CreateFieldsArea()
 			[
 				SNew(SComboButton)
 				.ContentPadding(FMargin(2.0f, 1.0f))
-				.ToolTipText(LOCTEXT("ParameterListTooltip", "Pick a texture parameter of the target materials."))
+				.ToolTipText(LOCTEXT("ParameterListTooltip", "Choose a preset or another parameter shared by the connected materials."))
 				.OnGetMenuContent(this, &SSPToggleGraphNode_TextureSwitch::MakeParameterMenu)
 			]
 		];

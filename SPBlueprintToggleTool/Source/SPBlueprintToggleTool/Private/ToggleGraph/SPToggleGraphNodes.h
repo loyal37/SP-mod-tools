@@ -270,7 +270,7 @@ class USPToggleGraphNode_TextureSwitch : public USPToggleGraphNode_SwitchBase
 	GENERATED_BODY()
 
 public:
-	// Texture parameter set on every target, for example BaseColor.
+	// Texture parameter set on every target, for example BaseMap.
 	UPROPERTY(EditAnywhere, Category = "Texture Switch", meta = (DisplayName = "Parameter"))
 	FString ParameterName;
 

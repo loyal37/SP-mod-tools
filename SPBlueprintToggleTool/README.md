@@ -1,6 +1,6 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.3 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.4 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
@@ -51,6 +51,12 @@ The character picker starts at `/Game/ArtRes/CharRes/Hero`. Selecting `Rosy/Defa
 
 In `Texture switch` mode, `Analyze` next to `Material Slot(s)` analyzes the current AnimBP's preview skeletal mesh and groups the slots that use the same material. Picking a group fills in all of its slot IDs and the `Source Material`. The group list shows each material's thumbnail.
 When picking `Texture 1/2/...`, the texture list is limited to the character folder chosen in `Settings` and its subfolders, so textures of other characters are not picked by mistake.
+
+### Texture parameter presets
+
+Use the arrow next to **Parameter** on a **Texture Switch** node or **Texture Parameter** in the main panel. The five presets are available before you connect a target. Choose `BaseMap`, `Lighting Blend Mask`, `MRA Map`, `NormalMap`, or `Wet Mask`. The spelling and spaces match the material instance editor.
+
+After you connect parts to the node, **Other shared parameters** lists additional texture parameters that their materials share. You can also type a custom name. The preset list does not add parameters to materials. Each target material must expose the selected parameter. Existing nodes keep their saved names.
 
 ### Slot Visibility
 
@@ -127,7 +133,7 @@ Usage:
 2. Right-click the graph to add nodes: `Part`, `Switch`, `Texture Switch`, `Material Switch`, `Group`, `Generate`. Their settings are edited on the nodes:
    - `Switch`: `Comment`, `Variable` and `Key` text boxes (`Comment` is a note for the graph only and is not shown in game; the panel row is named after the state variable). `Option count` and `Initial option` change with `+` / `-`; changing the option count adds or removes `Option N` input pins at the bottom and keeps the links on the remaining ones. The small text box next to each `Option N` pin (also on Texture and Material switches) is a note for that option in the graph only and is not shown in game; the panel shows the option number (`current / total`). A collapsed switch shows it next to the option pin.
    - `Part`: `Comment` and `Material IDs` (for example `1, 2, 12`, typed by hand). A part made from a material shows `From material <material>`; on compile its slots are looked up again on the current mesh, so it follows changes to the mesh's material assignment, and typing IDs by hand stops following the material. With the node selected, `Details` still lists the preview mesh's slots as checkboxes. A part's `Out` can have several links: one visibility link (a switch option, a group or `Generate`) plus any number of links to Texture Switch `Target` and Material Switch `Slots` inputs; dragging it to another visibility input moves only the visibility link.
-   - `Texture Switch`: the same header as `Switch` (`Comment`, `Variable`, `Key`, `Option count`, `Initial option`, a label per option), plus `Add part from material...` and `Parameter`. `Add part from material...` lists the materials of the preview mesh with thumbnails and slot numbers; picking one places a `Part` holding every slot that uses the material to the left of the node (its comment is the material name) and connects it to the next free `Target`. Materials already connected are greyed out and never added twice, and the step can be undone. `Parameter` is the texture parameter to set; the list next to it shows the texture parameters every target material has, and a name can also be typed, for example `BaseColor`. The `Target N` inputs on the left take parts only, one part per input, and always end with one free input. Each `Target` row shows the part's slots and material and one texture picker per option; an empty option keeps the material's own texture. This corresponds to the "material groups" of the main panel's Texture mode.
+   - `Texture Switch` shares its key, variable, option count, initial option and labels with the `Switch` layout. Use `Add part from material...` to group all slots using a material into a new `Part` and connect it to the next free `Target`. Each target accepts one part. Already connected materials are greyed out. Pick a [texture parameter](#texture-parameter-presets) such as `BaseMap`, then select a texture for each option. Leave an option empty to keep the material's own texture.
    - `Material Switch`: the same header as `Switch`, also with `Add part from material...` (the new part connects to the next free `Slots` input). Each option has a label and a material picker (texture and material pickers show thumbnails); an empty option restores the slot's original material (the material on the preview mesh). The `Slots N` inputs on the left take parts only; the slots of all parts are combined.
    - The `Out` of a `Texture Switch` or `Material Switch` connects to `Generate`, a `Group`, or an option of a `Switch` (on an option it only acts while that option is active, and the panel dims it with the parent). They have no option pins, so nothing can hang on them. Like `Switch`, they share state variables by key or variable name, also across kinds (the option count and initial option must match).
    - `Group`: `Comment`. Its inputs grow and shrink by themselves: there is always exactly one free `In N` at the end; connecting the last input adds a new free one, and disconnecting trims surplus free inputs at the end down to one. Free inputs in the middle stay, so the order of the other links never changes.

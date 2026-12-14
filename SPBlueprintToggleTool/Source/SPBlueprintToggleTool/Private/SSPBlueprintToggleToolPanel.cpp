@@ -32,6 +32,7 @@
 #include "SPBlueprintToggleGenerator.h"
 #include "SPCharacterPaths.h"
 #include "SPMaterialVisibilityInput.h"
+#include "SPTextureParameterMenu.h"
 #include "IContentBrowserSingleton.h"
 #include "IAssetTools.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -56,6 +57,7 @@
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Input/SSpinBox.h"
@@ -690,11 +692,32 @@ void SSPBlueprintToggleToolPanel::Construct(const FArguments& InArgs)
 						.AutoHeight()
 						.Padding(0, 0, 0, 6)
 						[
-							MakeTextRow(
-								LOCTEXT("TextureParameter", "Texture Parameter"),
-								SAssignNew(TextureParameterBox, SEditableTextBox)
-								.Text(FText::FromString(TEXT("BaseColor")))
-								.HintText(LOCTEXT("TextureParameterHint", "Example: BaseColor")))
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f)
+							[
+								MakeTextRow(
+									LOCTEXT("TextureParameter", "Texture Parameter"),
+									SAssignNew(TextureParameterBox, SEditableTextBox)
+									.Text(FText::FromString(SPTextureParameterMenu::Presets()[0]))
+									.HintText(LOCTEXT("TextureParameterHint", "e.g. BaseMap")))
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(2, 0, 0, 0)
+							[
+								SNew(SComboButton)
+								.ToolTipText(LOCTEXT("TextureParameterPresets", "Choose a common texture parameter."))
+								.OnGetMenuContent_Lambda([this]()
+								{
+									TWeakPtr<SEditableTextBox> Field = TextureParameterBox;
+									return SPTextureParameterMenu::Make({}, SPTogglePanel::TextBoxString(TextureParameterBox),
+										[Field](const FString& Name)
+										{
+											if (const TSharedPtr<SEditableTextBox> Box = Field.Pin())
+											{
+												Box->SetText(FText::FromString(Name));
+											}
+										});
+								})
+							]
 						]
 						+ SVerticalBox::Slot()
 						.AutoHeight()
@@ -2952,7 +2975,7 @@ FReply SSPBlueprintToggleToolPanel::OnGenerateClicked()
 		}
 		if (TextBoxString(TextureParameterBox).TrimStartAndEnd().IsEmpty())
 		{
-			ShowPanelError(LOCTEXT("MissingTextureParameter", "Choose a Texture Parameter name, for example BaseColor."));
+			ShowPanelError(LOCTEXT("MissingTextureParameter", "Select a texture parameter or enter a name such as BaseMap."));
 			return FReply::Handled();
 		}
 	}

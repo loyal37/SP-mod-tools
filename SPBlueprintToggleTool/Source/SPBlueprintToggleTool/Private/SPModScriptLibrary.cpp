@@ -1321,7 +1321,7 @@ FString USPModScriptLibrary::GenerateToggle(const FString& ParamsJson)
 		Params.TextureParameterName = GetString(In, TEXT("parameter")).TrimStartAndEnd();
 		if (Params.TextureParameterName.IsEmpty())
 		{
-			return Fail(Result, TEXT("texture mode needs parameter (for example BaseColor)."));
+			return Fail(Result, TEXT("Texture mode requires a parameter name, for example BaseMap."));
 		}
 	}
 	else if (Params.Mode == ESPBlueprintToggleMode::MaterialInterface)
