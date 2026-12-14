@@ -14,15 +14,19 @@
 #include "EdGraphNode_Comment.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/LatentActionManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "Engine/World.h"
 #include "Factories/AnimBlueprintFactory.h"
+#include "GameFramework/Actor.h"
 #include "GameFramework/SaveGame.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
@@ -66,6 +70,8 @@ namespace SPSlotVisibilityTests
 	struct FCalls
 	{
 		int32 Original = 0;
+		int32 PostProcessQueries = 0;
+		int32 PostProcessWrites = 0;
 		TArray<FName> Queries;
 		TMap<FName, const UK2Node_CallFunction*> Writes;
 	};
@@ -85,6 +91,21 @@ namespace SPSlotVisibilityTests
 					continue;
 				}
 				const FName Function = Call->FunctionReference.GetMemberName();
+				if (Function == TEXT("GetDisablePostProcessBlueprint"))
+				{
+					++Out.PostProcessQueries;
+					continue;
+				}
+				if (Function == TEXT("SetDisablePostProcessBlueprint"))
+				{
+					++Out.PostProcessWrites;
+					const UEdGraphPin* Disable = Call->FindPin(TEXT("bInDisablePostProcess"));
+					const UEdGraphPin* Exec = Call->FindPin(UEdGraphSchema_K2::PN_Execute);
+					Test.TestTrue(TEXT("Formation setter enables post-processing"),
+						Disable && Disable->LinkedTo.IsEmpty() && Disable->DefaultValue.Equals(TEXT("false"), ESearchCase::IgnoreCase));
+					Test.TestTrue(TEXT("Formation setter has an execution path"), Exec && !Exec->LinkedTo.IsEmpty());
+					continue;
+				}
 				const bool bWrite = Function == TEXT("ShowMaterialSection");
 				if (!bWrite && Function != TEXT("IsMaterialSectionShown"))
 				{
@@ -162,24 +183,22 @@ namespace SPSlotVisibilityTests
 		return !Test.HasAnyErrors();
 	}
 
-	static bool ApplyAndCheck(FAutomationTestBase& Test, UAnimBlueprint* Anim,
-		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls)
+	static bool CheckGraph(FAutomationTestBase& Test, UAnimBlueprint* Anim,
+		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls, bool bFormation)
 	{
 		FString Error;
-		if (!FSPSlotVisibility::Apply(Anim, Rules, Error))
-		{
-			Test.AddError(TEXT("Apply failed: ") + Error);
-			return false;
-		}
-		FKismetEditorUtilities::CompileBlueprint(Anim);
 		Test.TestTrue(TEXT("Visibility Blueprint compiles"), Anim->Status != BS_Error);
 		TArray<FSPSlotVisibilityRule> Saved;
-		if (!FSPSlotVisibility::Read(Anim, Saved, Error))
+		bool bSavedFormation = !bFormation;
+		if (!FSPSlotVisibility::Read(Anim, Saved, Error, &bSavedFormation))
 		{
 			Test.AddError(TEXT("Read failed: ") + Error);
 			return false;
 		}
 		const FCalls Calls = Inspect(Test, Anim);
+		Test.TestEqual(TEXT("Read returns the formation setting"), bSavedFormation, bFormation);
+		Test.TestEqual(TEXT("Only formation checks post-processing"), Calls.PostProcessQueries > 0, bFormation);
+		Test.TestEqual(TEXT("Formation has exactly one setter when enabled"), Calls.PostProcessWrites, bFormation ? 1 : 0);
 		Test.TestEqual(TEXT("Original toggle writes survive"), Calls.Original, ExpectedOriginalCalls);
 		Test.TestEqual(TEXT("One saved entry per managed slot"), Saved.Num(), Rules.Num());
 		Test.TestEqual(TEXT("One query per managed slot on LOD 0"), Calls.Queries.Num(), Rules.Num());
@@ -193,6 +212,19 @@ namespace SPSlotVisibilityTests
 			Test.TestTrue(TEXT("Query and write target this slot"), Calls.Queries.Contains(Rule.SlotName) && Calls.Writes.Contains(Rule.SlotName));
 		}
 		return !Test.HasAnyErrors();
+	}
+
+	static bool ApplyAndCheck(FAutomationTestBase& Test, UAnimBlueprint* Anim,
+		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls, bool bFormation = false)
+	{
+		FString Error;
+		if (!FSPSlotVisibility::Apply(Anim, Rules, Error, bFormation))
+		{
+			Test.AddError(TEXT("Apply failed: ") + Error);
+			return false;
+		}
+		FKismetEditorUtilities::CompileBlueprint(Anim);
+		return CheckGraph(Test, Anim, Rules, ExpectedOriginalCalls, bFormation);
 	}
 }
 
@@ -262,6 +294,131 @@ bool FSPSlotVisibilityRulesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Reapplying preserves the manual node inside the region"), Graph->Nodes.Contains(Manual));
 	return ApplyAndCheck(*this, Anim, {}, 0)
 		&& TestTrue(TEXT("Clearing preserves the manual node"), Graph->Nodes.Contains(Manual));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityFormationTest,
+	"SP.BlueprintToggleTool.SlotVisibility.Formation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityFormationTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !CheckGraph(*this, Anim, {}, 0, false))
+	{
+		return false;
+	}
+	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	if (!TestNotNull(TEXT("Event graph"), Graph))
+	{
+		return false;
+	}
+	FSPBlueprintToggleGeneratorResult Result;
+	UEdGraphNode* Manual = SPToggleGenerator::SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"),
+		FVector2D(420, 0), Result);
+	if (!TestNotNull(TEXT("User-authored node"), Manual) || !ApplyAndCheck(*this, Anim, {}, 0, true))
+	{
+		return false;
+	}
+	const int32 StandaloneNodes = Graph->Nodes.Num();
+	if (!ApplyAndCheck(*this, Anim, {}, 0, true))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Reapplying formation adds no duplicate nodes"), Graph->Nodes.Num(), StandaloneNodes);
+	const TArray<FSPSlotVisibilityRule> Body = { { TEXT("Body"), 1, EMode::AlwaysShow } };
+	return ApplyAndCheck(*this, Anim, Body, 0, true)
+		&& ApplyAndCheck(*this, Anim, Body, 0, false)
+		&& TestTrue(TEXT("Disabling formation preserves the user-authored node"), Graph->Nodes.Contains(Manual));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityFormationRuntimeTest,
+	"SP.BlueprintToggleTool.SlotVisibility.FormationRuntime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityFormationRuntimeTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	USkeletalMesh* Source = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Engine mesh"), Source))
+	{
+		return false;
+	}
+	USkeletalMesh* Mesh = DuplicateObject<USkeletalMesh>(Source, Fixture.Package);
+	Anim->TargetSkeleton = Mesh->GetSkeleton();
+	Anim->SetPreviewMesh(Mesh, false);
+	if (!ApplyAndCheck(*this, Anim, {}, 0, true))
+	{
+		return false;
+	}
+	UEdGraphPin* ClassName = nullptr;
+	for (UEdGraphNode* Node : FBlueprintEditorUtils::FindEventGraph(Anim)->Nodes)
+	{
+		auto* Call = Cast<UK2Node_CallFunction>(Node);
+		if (Call && Call->FunctionReference.GetMemberName() == TEXT("EqualEqual_StrStr"))
+		{
+			ClassName = Call->FindPin(TEXT("B"));
+		}
+	}
+	if (!TestNotNull(TEXT("Owner class comparison"), ClassName)
+		|| !TestEqual(TEXT("Exact presentation class"), ClassName->DefaultValue, FString(TEXT("SPPresentalRole"))))
+	{
+		return false;
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Temporary world"), World))
+	{
+		return false;
+	}
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	FEditorScriptExecutionGuard ScriptGuard;
+	AActor* Owner = World->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("Test actor"), Owner))
+	{
+		return false;
+	}
+	FLatentActionManager& Latent = World->GetLatentActionManager();
+	for (const bool bPresentation : { false, true })
+	{
+		if (bPresentation)
+		{
+			// The game class is unavailable in stock UE. Substitute the class on
+			// this transient test graph after checking the original filter.
+			SPToggleGenerator::SetDefaultValue(ClassName, Owner->GetClass()->GetName());
+			FBlueprintEditorUtils::MarkBlueprintAsModified(Anim);
+			FKismetEditorUtilities::CompileBlueprint(Anim);
+		}
+		Mesh->SetPostProcessAnimBlueprint(Anim->GeneratedClass.Get());
+		USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(Owner);
+		Component->SetSkinnedAssetAndUpdate(Mesh, false);
+		Component->RegisterComponent();
+		UAnimInstance* Instance = Component->GetPostProcessInstance();
+		if (!TestNotNull(TEXT("Post-process instance"), Instance))
+		{
+			return false;
+		}
+		// Simulate a scene that disables the component just after initialization.
+		Component->SetDisablePostProcessBlueprint(true);
+		TestEqual(TEXT("Only presentation schedules an action"), Latent.GetNumActionsForObject(Instance), bPresentation ? 1 : 0);
+		Latent.BeginFrame();
+		Latent.ProcessLatentActions(nullptr, 0.01f);
+		TestTrue(TEXT("Wait until initialization has finished"), Component->GetDisablePostProcessBlueprint());
+		Latent.BeginFrame();
+		Latent.ProcessLatentActions(nullptr, 0.20f);
+		TestEqual(TEXT("Only presentation is enabled"), Component->GetDisablePostProcessBlueprint(), !bPresentation);
+		TestEqual(TEXT("The setter does not schedule another attempt"), Latent.GetNumActionsForObject(Instance), 0);
+		Component->SetDisablePostProcessBlueprint(true);
+		Latent.BeginFrame();
+		Latent.ProcessLatentActions(nullptr, 0.25f);
+		TestTrue(TEXT("No repeated override"), Component->GetDisablePostProcessBlueprint());
+		Component->DestroyComponent();
+	}
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -434,7 +591,7 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 
 	const TArray<FSPSlotVisibilityRule> Follow = { { TEXT("Body"), 1, EMode::FollowToggle }, { TEXT("Dress"), 2, EMode::FollowToggle } };
 	// Two states in each classic initialize/update handler, plus the tree's Apply.
-	if (!ApplyAndCheck(*this, Anim, Follow, 5) || !ApplyAndCheck(*this, Anim, Follow, 5))
+	if (!ApplyAndCheck(*this, Anim, Follow, 5) || !ApplyAndCheck(*this, Anim, Follow, 5, true))
 	{
 		return false;
 	}
@@ -457,8 +614,23 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 		AddError(Refreshed.ToDisplayString());
 		return false;
 	}
-	// Regenerating the tree alone must update existing FollowToggle rules.
-	return CheckDressPath(*this, Anim, 1) && ApplyAndCheck(*this, Anim, {}, 5);
+	// Inspect each automatic refresh before another Apply can repair a lost option.
+	if (!CheckDressPath(*this, Anim, 1) || !CheckGraph(*this, Anim, Follow, 5, true))
+	{
+		return false;
+	}
+	Classic.ToggleVariableName = TEXT("OriginalState");
+	Classic.KeyName = TEXT("H");
+	Classic.MaterialIDs = { 0 };
+	const FSPBlueprintToggleGeneratorResult AnotherSwitch = FSPBlueprintToggleGenerator::Generate(Classic);
+	if (!AnotherSwitch.bSuccess)
+	{
+		AddError(AnotherSwitch.ToDisplayString());
+		return false;
+	}
+	return CheckGraph(*this, Anim, Follow, 9, true)
+		&& ApplyAndCheck(*this, Anim, Follow, 9, false)
+		&& ApplyAndCheck(*this, Anim, {}, 9);
 }
 
 #endif

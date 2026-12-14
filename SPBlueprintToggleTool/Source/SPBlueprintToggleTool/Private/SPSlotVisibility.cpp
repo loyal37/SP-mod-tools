@@ -7,19 +7,25 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/Skeleton.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraphNode_Comment.h"
 #include "EdGraphSchema_K2.h"
+#include "EdGraphSchema_K2_Actions.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CommutativeAssociativeBinaryOperator.h"
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
+#include "K2Node_MacroInstance.h"
+#include "K2Node_Self.h"
 #include "K2Node_VariableGet.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
+#include "Kismet/KismetStringLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -35,6 +41,7 @@ namespace SPSlotVisibility
 	// users may put their own nodes inside the generated comment box.
 	static const FString NodeTag(TEXT("SP Slot Visibility (generated)"));
 	static const FString RulePrefix(TEXT("SP Slot Visibility | "));
+	static const FString FormationTag(TEXT("SP Slot Visibility - Formation (SPPresentalRole)"));
 
 	static const TCHAR* ModeLabel(FMode Mode)
 	{
@@ -232,6 +239,101 @@ namespace SPSlotVisibility
 			SetDesired(Want, Pin(Show, TEXT("bShow")), Mode);
 		}
 
+		// This branch must not depend on BlueprintUpdateAnimation. The presentation
+		// actor disables post-processing after creating its animation instance.
+		void BuildFormation(int32 Y)
+		{
+			UBlueprint* Macros = LoadObject<UBlueprint>(nullptr, TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
+			UEdGraph* OnceGraph = nullptr;
+			if (Macros)
+			{
+				for (UEdGraph* Macro : Macros->MacroGraphs)
+				{
+					if (Macro && Macro->GetFName() == TEXT("DoOnce"))
+					{
+						OnceGraph = Macro;
+						break;
+					}
+				}
+			}
+			if (!OnceGraph)
+			{
+				Result.Errors.Add(TEXT("The engine DoOnce macro is required for the formation fix."));
+				return;
+			}
+
+			const int32 Start = Created.Num();
+			auto* Actor = Call(UAnimInstance::StaticClass(), TEXT("GetOwningActor"), -510, Y + 230);
+			auto* Class = Call(UGameplayStatics::StaticClass(), TEXT("GetObjectClass"), -210, Y + 230);
+			auto* Name = Call(UKismetSystemLibrary::StaticClass(), TEXT("GetClassDisplayName"), 110, Y + 230);
+			auto* Match = Call(UKismetStringLibrary::StaticClass(), TEXT("EqualEqual_StrStr"), 440, Y + 230);
+			Wire(Pin(Actor), Class, TEXT("Object"));
+			Wire(Pin(Class), Name, TEXT("Class"));
+			Wire(Pin(Name), Match, TEXT("A"));
+			SetDefaultValue(Pin(Match, TEXT("B")), TEXT("SPPresentalRole"));
+			auto* IsFormation = Track(SpawnBranch(Graph, FVector2D(670, Y)));
+			Wire(Pin(Match), IsFormation, UEdGraphSchema_K2::PN_Condition);
+
+			// The setter reinitializes this instance before clearing its disabled
+			// flag. Close the gate before yielding to prevent nested retries.
+			auto* Once = Track(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_MacroInstance>(
+				Graph, FVector2D(940, Y), EK2NewNodeFlags::None,
+				[OnceGraph](UK2Node_MacroInstance* Node) { Node->SetMacroGraph(OnceGraph); }));
+			if (!Once)
+			{
+				return;
+			}
+			const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+			Connect(Pin(IsFormation, UEdGraphSchema_K2::PN_Then), Schema->FindExecutionPin(*Once, EGPD_Input), Result, TEXT("Formation DoOnce"));
+			auto* Delay = Call(UKismetSystemLibrary::StaticClass(), TEXT("Delay"), 1210, Y);
+			Wire(Schema->FindExecutionPin(*Once, EGPD_Output), Delay, UEdGraphSchema_K2::PN_Execute);
+			SetDefaultValue(Pin(Delay, TEXT("Duration")), TEXT("0.1"));
+
+			// A menu transition can replace the post-process instance during the delay.
+			auto* Component = Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), 930, Y + 425);
+			auto* IsValid = Call(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), 1290, Y + 240);
+			Wire(Pin(Component), IsValid, TEXT("Object"));
+			auto* Valid = Track(SpawnBranch(Graph, FVector2D(1530, Y)));
+			Wire(Pin(Delay, UEdGraphSchema_K2::PN_Then), Valid, UEdGraphSchema_K2::PN_Execute);
+			Wire(Pin(IsValid), Valid, UEdGraphSchema_K2::PN_Condition);
+			auto* Active = Call(USkeletalMeshComponent::StaticClass(), TEXT("GetPostProcessInstance"), 1580, Y + 255);
+			auto* Self = Track(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_Self>(Graph, FVector2D(1650, Y + 415), EK2NewNodeFlags::None));
+			auto* Same = Call(UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"), 2030, Y + 270);
+			Wire(Pin(Active), Same, TEXT("A"));
+			Wire(Pin(Self, UEdGraphSchema_K2::PN_Self), Same, TEXT("B"));
+			auto* Disabled = Call(USkeletalMeshComponent::StaticClass(), TEXT("GetDisablePostProcessBlueprint"), 1580, Y + 535);
+			auto* CanEnable = Call(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"), 2290, Y + 250);
+			Wire(Pin(Same), CanEnable, TEXT("A"));
+			Wire(Pin(Disabled), CanEnable, TEXT("B"));
+			auto* Guard = Track(SpawnBranch(Graph, FVector2D(2520, Y)));
+			Wire(Pin(Valid, UEdGraphSchema_K2::PN_Then), Guard, UEdGraphSchema_K2::PN_Execute);
+			Wire(Pin(CanEnable), Guard, UEdGraphSchema_K2::PN_Condition);
+			auto* Enable = Call(USkeletalMeshComponent::StaticClass(), TEXT("SetDisablePostProcessBlueprint"), 2800, Y);
+			Wire(Pin(Guard, UEdGraphSchema_K2::PN_Then), Enable, UEdGraphSchema_K2::PN_Execute);
+			SetDefaultValue(Pin(Enable, TEXT("bInDisablePostProcess")), TEXT("false"));
+			for (auto* Node : { Active, Disabled, Enable })
+			{
+				Target(Pin(Component), Node);
+			}
+			auto* Box = SpawnCommentBox(Graph, FormationTag, FVector2D(-610, Y - 130),
+				FVector2D(4140, 920), FLinearColor(0.08f, 0.15f, 0.26f, 1.f));
+			if (!Box)
+			{
+				Result.Errors.Add(TEXT("Could not create the formation comment."));
+				return;
+			}
+			for (int32 I = Start; I < Created.Num(); ++I)
+			{
+				Box->AddNodeUnderComment(Created[I]);
+			}
+			Created.Add(Box);
+			if (Result.Errors.IsEmpty())
+			{
+				auto* Init = GetEventExecutionEntry(Graph, TEXT("BlueprintInitializeAnimation"), FVector2D(-1620, Y), Result);
+				Wire(Init, IsFormation, UEdGraphSchema_K2::PN_Execute);
+			}
+		}
+
 		int32 BuildRule(const FPlan& Plan, int32 LODs, int32 Y)
 		{
 			const int32 Start = Created.Num();
@@ -293,7 +395,8 @@ namespace SPSlotVisibility
 		}
 	}
 
-	static bool Replace(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error, bool& bChanged)
+	static bool Replace(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error,
+		bool bEnableFormation, bool& bChanged)
 	{
 		Error.Reset();
 		bChanged = false;
@@ -315,12 +418,12 @@ namespace SPSlotVisibility
 		{
 			FSPSlotVisibilityRule Parsed;
 			if (Node && (Node->NodeComment == NodeTag ||
-				(Node->IsA<UEdGraphNode_Comment>() && ParseRule(Node->NodeComment, Parsed))))
+				(Node->IsA<UEdGraphNode_Comment>() && (Node->NodeComment == FormationTag || ParseRule(Node->NodeComment, Parsed)))))
 			{
 				Old.Add(Node);
 			}
 		}
-		if (Old.IsEmpty() && Plans.IsEmpty())
+		if (Old.IsEmpty() && Plans.IsEmpty() && !bEnableFormation)
 		{
 			return true;
 		}
@@ -355,6 +458,10 @@ namespace SPSlotVisibility
 				Connect(Update, Entry, Builder.Result, TEXT("Update slot visibility"));
 			}
 		}
+		if (bEnableFormation && Builder.Result.Errors.IsEmpty())
+		{
+			Builder.BuildFormation(Y);
+		}
 		if (!Builder.Result.Errors.IsEmpty())
 		{
 			Remove(Graph, Builder.Created);
@@ -377,9 +484,14 @@ USkeletalMesh* FSPSlotVisibility::PreviewMesh(UAnimBlueprint* Blueprint)
 	return !Mesh && Blueprint->TargetSkeleton ? Blueprint->TargetSkeleton->GetPreviewMesh(true) : Mesh;
 }
 
-bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibilityRule>& OutRules, FString& Error)
+bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibilityRule>& OutRules, FString& Error,
+	bool* bOutEnableFormation)
 {
 	OutRules.Reset();
+	if (bOutEnableFormation)
+	{
+		*bOutEnableFormation = false;
+	}
 	Error.Reset();
 	UEdGraph* Graph = Blueprint ? FBlueprintEditorUtils::FindEventGraph(Blueprint) : nullptr;
 	if (!Graph)
@@ -389,6 +501,10 @@ bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibility
 	}
 	for (const UEdGraphNode* Node : Graph->Nodes)
 	{
+		if (bOutEnableFormation && Node && Node->IsA<UEdGraphNode_Comment>() && Node->NodeComment == SPSlotVisibility::FormationTag)
+		{
+			*bOutEnableFormation = true;
+		}
 		if (Node && Node->IsA<UEdGraphNode_Comment>() && Node->NodeComment.StartsWith(SPSlotVisibility::RulePrefix))
 		{
 			if (!SPSlotVisibility::ParseRule(Node->NodeComment, OutRules.AddDefaulted_GetRef()))
@@ -401,11 +517,12 @@ bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibility
 	return true;
 }
 
-bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error)
+bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error,
+	bool bEnableFormation)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("SPSlotVisibility", "Apply", "Update SP slot visibility"));
 	bool bChanged = false;
-	if (!SPSlotVisibility::Replace(Blueprint, Rules, Error, bChanged))
+	if (!SPSlotVisibility::Replace(Blueprint, Rules, Error, bEnableFormation, bChanged))
 	{
 		return false;
 	}
@@ -430,7 +547,8 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		return true;
 	}
 	TArray<FSPSlotVisibilityRule> Rules;
-	if (!Read(Blueprint, Rules, Error))
+	bool bEnableFormation = false;
+	if (!Read(Blueprint, Rules, Error, &bEnableFormation))
 	{
 		return false;
 	}
@@ -440,5 +558,5 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		return true;
 	}
 	bool bChanged = false;
-	return SPSlotVisibility::Replace(Blueprint, Rules, Error, bChanged);
+	return SPSlotVisibility::Replace(Blueprint, Rules, Error, bEnableFormation, bChanged);
 }

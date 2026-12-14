@@ -1,6 +1,6 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.0 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.1 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
@@ -70,6 +70,12 @@ Click **Apply** to rebuild and compile the Animation Blueprint. Undo is availabl
 The generated nodes look up each slot by name on the owning mesh during animation initialization and updates. They check each preview LOD that exists at runtime and call `ShowMaterialSection` only when the section differs from the requested state. The pass does not trigger key handlers, save operations or panel effects. Regenerating a visibility switch or tree refreshes the conditions. After reordering material slots, refresh the toggle IDs and regenerate the relevant switches before applying the rules again.
 
 The mesh must run the Animation Blueprint for corrections to take effect. A stopped animation update, a hidden component or a missing mesh cannot be fixed by section visibility.
+
+#### Formation preview / 编队修复
+
+If the body disappears in the team preview, open **Slot Visibility** and check **编队修复** beside **Reset all**. Leave the desired slot modes in place, click **Apply**, then save and recook the Animation Blueprint. This option is off by default. Uncheck it and apply again to remove the extra branch without changing the slot rules. **Reset all** also clears this option.
+
+The branch runs at animation initialization only for an actor whose class name is exactly `SPPresentalRole`. It waits 0.1 seconds of world time and checks that the original post-process instance is still attached and disabled. It then attempts to enable post-processing once per instance. This also works independently of the selected slot modes. The branch cannot run if the game never creates the animation instance or if world time stays paused. It does not continually override a later decision to disable post-processing.
 
 ### Material group cycles
 
