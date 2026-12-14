@@ -359,6 +359,16 @@ void SSPBlueprintToggleToolPanel::Construct(const FArguments& InArgs)
 					.Padding(0, 0, 6, 0)
 					[
 						SNew(SButton)
+						.Text(LOCTEXT("SlotVisibilityButton", "Slot Visibility / 槽位显隐"))
+						.ToolTipText(LOCTEXT("SlotVisibilityTip", "Keep selected mesh slots visible, hidden, or synchronized with an existing toggle on the selected Anim Blueprint."))
+						.OnClicked(this, &SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked)
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0, 0, 6, 0)
+					[
+						SNew(SButton)
 						.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 						.ToolTipText(LOCTEXT("CookedAssetsTooltip", "Select cooked assets and copy them to an external packager directory."))
 						.OnClicked(this, &SSPBlueprintToggleToolPanel::OnOpenCookedAssetExporterClicked)

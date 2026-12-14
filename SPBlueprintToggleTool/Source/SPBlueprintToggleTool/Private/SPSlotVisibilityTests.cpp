@@ -1,0 +1,464 @@
+// Exercise generated Blueprint pins on isolated templates. No game assets or running world required.
+#include "SPSlotVisibility.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "SPBlueprintNodeHelpers.h"
+#include "SPBlueprintToggleGenerator.h"
+#include "SPSlotVisibilitySource.h"
+#include "Animation/AnimBlueprint.h"
+#include "Animation/AnimInstance.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Editor.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraphNode_Comment.h"
+#include "EdGraphSchema_K2.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAssetCommon.h"
+#include "Factories/AnimBlueprintFactory.h"
+#include "GameFramework/SaveGame.h"
+#include "K2Node_CallFunction.h"
+#include "K2Node_VariableGet.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Misc/AutomationTest.h"
+#include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UnrealType.h"
+
+namespace SPSlotVisibilityTests
+{
+	using EMode = ESPSlotVisibilityMode;
+
+	struct FFixture
+	{
+		UPackage* Package = CreatePackage(*FString::Printf(TEXT("/Temp/SPSlotVisibility_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+		TStrongObjectPtr<USkeletalMesh> Mesh{ NewObject<USkeletalMesh>(Package, TEXT("SK_Slots"), RF_Public | RF_Transactional) };
+		TStrongObjectPtr<UAnimBlueprint> Anim;
+
+		FFixture()
+		{
+			Package->SetFlags(RF_Transient);
+			for (const FName Name : TArray<FName>{TEXT("Original"), TEXT("Body"), TEXT("Dress")})
+			{
+				Mesh->GetMaterials().AddDefaulted_GetRef().MaterialSlotName = Name;
+			}
+			UAnimBlueprintFactory* Factory = NewObject<UAnimBlueprintFactory>();
+			Factory->ParentClass = UAnimInstance::StaticClass();
+			Factory->bTemplate = true;
+			Anim.Reset(Cast<UAnimBlueprint>(Factory->FactoryCreateNew(
+				UAnimBlueprint::StaticClass(), Package, TEXT("ABP_Slots"), RF_Public | RF_Transactional, nullptr, GWarn)));
+			if (Anim.IsValid())
+			{
+				Anim->SetPreviewMesh(Mesh.Get(), false);
+			}
+		}
+
+		~FFixture()
+		{
+			Package->SetDirtyFlag(false);
+		}
+	};
+
+	// The original toggle calls keep numeric IDs. Only the correction pass looks the
+	// slot up by name. Both its visibility query and write must use that same slot.
+	struct FCalls
+	{
+		int32 Original = 0;
+		TArray<FName> Queries;
+		TMap<FName, const UK2Node_CallFunction*> Writes;
+	};
+
+	static FCalls Inspect(FAutomationTestBase& Test, UAnimBlueprint* Anim)
+	{
+		FCalls Out;
+		TArray<UEdGraph*> Graphs;
+		Anim->GetAllGraphs(Graphs);
+		for (UEdGraph* Graph : Graphs)
+		{
+			for (UEdGraphNode* Node : Graph->Nodes)
+			{
+				const UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node);
+				if (!Call)
+				{
+					continue;
+				}
+				const FName Function = Call->FunctionReference.GetMemberName();
+				const bool bWrite = Function == TEXT("ShowMaterialSection");
+				if (!bWrite && Function != TEXT("IsMaterialSectionShown"))
+				{
+					continue;
+				}
+				const UEdGraphPin* ID = Call->FindPin(TEXT("MaterialID"));
+				if (bWrite && ID && ID->LinkedTo.IsEmpty())
+				{
+					++Out.Original;
+					continue;
+				}
+				const UK2Node_CallFunction* Lookup = ID && ID->LinkedTo.Num() == 1
+					? Cast<UK2Node_CallFunction>(ID->LinkedTo[0]->GetOwningNode()) : nullptr;
+				const UEdGraphPin* Name = Lookup ? Lookup->FindPin(TEXT("MaterialSlotName")) : nullptr;
+				if (!Test.TestTrue(TEXT("Dynamic MaterialID comes from GetMaterialIndex"),
+					Name && Lookup->FunctionReference.GetMemberName() == TEXT("GetMaterialIndex")))
+				{
+					continue;
+				}
+				const FName Slot(*Name->DefaultValue);
+				if (bWrite)
+				{
+					Test.TestFalse(TEXT("Only one dynamic write per slot on LOD 0"), Out.Writes.Contains(Slot));
+					Out.Writes.Add(Slot, Call);
+					const UEdGraphPin* Section = Call->FindPin(TEXT("SectionIndex"));
+					Test.TestTrue(TEXT("A dynamic material ID bypasses LOD section remapping"),
+						Section && Section->LinkedTo.IsEmpty() && Section->DefaultValue == TEXT("-1"));
+				}
+				else
+				{
+					Out.Queries.Add(Slot);
+				}
+			}
+		}
+		return Out;
+	}
+
+	static const UEdGraphNode* InputSource(const UEdGraphPin* Pin)
+	{
+		return Pin && Pin->LinkedTo.Num() == 1 ? Pin->LinkedTo[0]->GetOwningNode() : nullptr;
+	}
+
+	// Inspect the synchronization write itself. The original tree write changes
+	// on every tree edit even if the synchronization graph has gone stale.
+	static bool CheckDressPath(FAutomationTestBase& Test, UAnimBlueprint* Anim, int32 InnerOption)
+	{
+		const FCalls Calls = Inspect(Test, Anim);
+		const UK2Node_CallFunction* Write = Calls.Writes.FindRef(TEXT("Dress"));
+		const auto* And = Write ? Cast<UK2Node_CallFunction>(InputSource(Write->FindPin(TEXT("bShow")))) : nullptr;
+		if (!Test.TestTrue(TEXT("Dress sync combines the path with AND"),
+			And && And->FunctionReference.GetMemberName() == TEXT("BooleanAND")))
+		{
+			return false;
+		}
+		TMap<FName, FString> Options;
+		for (const UEdGraphPin* Pin : And->Pins)
+		{
+			if (!Pin || Pin->Direction != EGPD_Input || Pin->PinType.PinCategory != UEdGraphSchema_K2::PC_Boolean)
+			{
+				continue;
+			}
+			const auto* Equal = Cast<UK2Node_CallFunction>(InputSource(Pin));
+			const auto* Variable = Equal ? Cast<UK2Node_VariableGet>(InputSource(Equal->FindPin(TEXT("A")))) : nullptr;
+			const UEdGraphPin* Option = Equal ? Equal->FindPin(TEXT("B")) : nullptr;
+			if (!Test.TestTrue(TEXT("Each sync path step compares a variable with a constant"),
+				Variable && Option && Option->LinkedTo.IsEmpty() && Equal->FunctionReference.GetMemberName() == TEXT("EqualEqual_IntInt")))
+			{
+				return false;
+			}
+			Options.Add(Variable->GetVarName(), Option->DefaultValue);
+		}
+		Test.TestEqual(TEXT("Dress sync retains both steps"), Options.Num(), 2);
+		Test.TestEqual(TEXT("Dress sync retains the parent option"), Options.FindRef(TEXT("OuterState")), FString(TEXT("1")));
+		Test.TestEqual(TEXT("Dress sync uses the current child option"), Options.FindRef(TEXT("InnerState")), FString::FromInt(InnerOption));
+		return !Test.HasAnyErrors();
+	}
+
+	static bool ApplyAndCheck(FAutomationTestBase& Test, UAnimBlueprint* Anim,
+		const TArray<FSPSlotVisibilityRule>& Rules, int32 ExpectedOriginalCalls)
+	{
+		FString Error;
+		if (!FSPSlotVisibility::Apply(Anim, Rules, Error))
+		{
+			Test.AddError(TEXT("Apply failed: ") + Error);
+			return false;
+		}
+		FKismetEditorUtilities::CompileBlueprint(Anim);
+		Test.TestTrue(TEXT("Visibility Blueprint compiles"), Anim->Status != BS_Error);
+		TArray<FSPSlotVisibilityRule> Saved;
+		if (!FSPSlotVisibility::Read(Anim, Saved, Error))
+		{
+			Test.AddError(TEXT("Read failed: ") + Error);
+			return false;
+		}
+		const FCalls Calls = Inspect(Test, Anim);
+		Test.TestEqual(TEXT("Original toggle writes survive"), Calls.Original, ExpectedOriginalCalls);
+		Test.TestEqual(TEXT("One saved entry per managed slot"), Saved.Num(), Rules.Num());
+		Test.TestEqual(TEXT("One query per managed slot on LOD 0"), Calls.Queries.Num(), Rules.Num());
+		Test.TestEqual(TEXT("One write per managed slot on LOD 0"), Calls.Writes.Num(), Rules.Num());
+		for (const FSPSlotVisibilityRule& Rule : Rules)
+		{
+			Test.TestTrue(TEXT("Read preserves slot name, ID and mode"), Saved.ContainsByPredicate([&Rule](const FSPSlotVisibilityRule& Entry)
+			{
+				return Rule.SlotName == Entry.SlotName && Rule.MaterialID == Entry.MaterialID && Rule.Mode == Entry.Mode;
+			}));
+			Test.TestTrue(TEXT("Query and write target this slot"), Calls.Queries.Contains(Rule.SlotName) && Calls.Writes.Contains(Rule.SlotName));
+		}
+		return !Test.HasAnyErrors();
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityRulesTest,
+	"SP.BlueprintToggleTool.SlotVisibility.Rules",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityRulesTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestTrue(TEXT("Preview mesh"), FSPSlotVisibility::PreviewMesh(Anim) == Fixture.Mesh.Get()))
+	{
+		return false;
+	}
+
+	const TArray<FSPSlotVisibilityRule> Rules = { { TEXT("Body"), 1, EMode::AlwaysShow }, { TEXT("Dress"), 2, EMode::AlwaysHide } };
+	if (!ApplyAndCheck(*this, Anim, Rules, 0))
+	{
+		return false;
+	}
+	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	if (!TestNotNull(TEXT("Event graph"), Graph))
+	{
+		return false;
+	}
+	UEdGraphNode_Comment* Box = nullptr;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		if (Node && Node->NodeComment.StartsWith(TEXT("SP Slot Visibility | ")))
+		{
+			Box = Cast<UEdGraphNode_Comment>(Node);
+			break;
+		}
+	}
+	if (!TestNotNull(TEXT("Generated visibility region"), Box))
+	{
+		return false;
+	}
+	// Same function as a generated node, but placed by the user inside the box.
+	FSPBlueprintToggleGeneratorResult Result;
+	UEdGraphNode* Manual = SPToggleGenerator::SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"),
+		FVector2D(Box->NodePosX + 150, Box->NodePosY + 150), Result);
+	if (!TestNotNull(TEXT("Manual Blueprint node"), Manual))
+	{
+		return false;
+	}
+	Box->AddNodeUnderComment(Manual);
+	const int32 NodeCount = Graph->Nodes.Num();
+	for (const FSPSlotVisibilityRule& Invalid : TArray<FSPSlotVisibilityRule>{
+		{ TEXT("Missing"), 99, EMode::AlwaysHide },
+		{ TEXT("Dress"), 1, EMode::AlwaysShow },
+		{ TEXT("Body"), 1, EMode::FollowToggle } })
+	{
+		FString Error;
+		TestFalse(TEXT("Invalid slot or missing toggle is rejected"), FSPSlotVisibility::Apply(Anim, { Invalid }, Error));
+		TestFalse(TEXT("Invalid rule has a diagnostic"), Error.IsEmpty());
+		TestEqual(TEXT("Invalid rule does not replace the graph"), Graph->Nodes.Num(), NodeCount);
+	}
+	if (!ApplyAndCheck(*this, Anim, Rules, 0))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Reapplying adds no duplicate nodes"), Graph->Nodes.Num(), NodeCount);
+	TestTrue(TEXT("Reapplying preserves the manual node inside the region"), Graph->Nodes.Contains(Manual));
+	return ApplyAndCheck(*this, Anim, {}, 0)
+		&& TestTrue(TEXT("Clearing preserves the manual node"), Graph->Nodes.Contains(Manual));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityRuntimeTest,
+	"SP.BlueprintToggleTool.SlotVisibility.Runtime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityRuntimeTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Engine test mesh"), Cube)
+		|| !TestTrue(TEXT("Engine test mesh has material and LOD"), Cube->GetMaterials().Num() > 0 && Cube->GetLODNum() > 0))
+	{
+		return false;
+	}
+
+	USkeletalMesh* Mesh = DuplicateObject<USkeletalMesh>(Cube, Fixture.Package);
+	Mesh->GetMaterials()[0].MaterialSlotName = TEXT("MyCustomBody");
+	Anim->SetPreviewMesh(Mesh, false);
+	TStrongObjectPtr<USkeletalMeshComponent> Component{ NewObject<USkeletalMeshComponent>() };
+	Component->SetSkinnedAssetAndUpdate(Mesh, false);
+	Component->ShowMaterialSection(0, INDEX_NONE, false, 0);
+	if (!TestFalse(TEXT("Simulated external hide"), Component->IsMaterialSectionShown(0, 0)))
+	{
+		return false;
+	}
+
+	FEditorScriptExecutionGuard ScriptGuard;
+	const auto ApplyMode = [&](EMode Mode) -> UAnimInstance*
+	{
+		FString Error;
+		if (!FSPSlotVisibility::Apply(Anim, { { TEXT("MyCustomBody"), 0, Mode } }, Error))
+		{
+			AddError(Error);
+			return nullptr;
+		}
+		if (!TestFalse(TEXT("Executable test AnimBP"), Anim->GeneratedClass->HasAnyClassFlags(CLASS_Abstract)))
+		{
+			return nullptr;
+		}
+		return NewObject<UAnimInstance>(Component.Get(), Anim->GeneratedClass);
+	};
+	const auto Update = [](UAnimInstance* Instance)
+	{
+		float DeltaTime = 1.f / 60.f;
+		Instance->ProcessEvent(Instance->FindFunctionChecked(TEXT("BlueprintUpdateAnimation")), &DeltaTime);
+	};
+
+	UAnimInstance* Show = ApplyMode(EMode::AlwaysShow);
+	if (!Show)
+	{
+		return false;
+	}
+	Show->ProcessEvent(Show->FindFunctionChecked(TEXT("BlueprintInitializeAnimation")), nullptr);
+	TestTrue(TEXT("Initialize restores the custom slot"), Component->IsMaterialSectionShown(0, 0));
+	Component->ShowMaterialSection(0, INDEX_NONE, false, 0);
+	Update(Show);
+	TestTrue(TEXT("Update repairs another hide"), Component->IsMaterialSectionShown(0, 0));
+
+	UAnimInstance* Hide = ApplyMode(EMode::AlwaysHide);
+	if (!Hide)
+	{
+		return false;
+	}
+	Update(Hide);
+	TestFalse(TEXT("Always hide overrides an external show"), Component->IsMaterialSectionShown(0, 0));
+
+	// Generate just the toggle's init graph so this test can drive the update
+	// event without a player controller, reading or writing a save file.
+	UBlueprint* Save = FKismetEditorUtilities::CreateBlueprint(USaveGame::StaticClass(), Fixture.Package,
+		TEXT("SG_RuntimeVisibility"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!TestNotNull(TEXT("Temporary SaveGame"), Save))
+	{
+		return false;
+	}
+	FSPBlueprintToggleGeneratorParams Classic;
+	Classic.AnimBlueprintPath = Anim->GetPathName();
+	Classic.SaveGameBlueprintPath = Save->GetPathName();
+	Classic.ToggleVariableName = TEXT("BodyState");
+	Classic.KeyName = TEXT("K");
+	Classic.MaterialIDs = { 0 };
+	Classic.bSaveAssets = false;
+	Classic.bGenerateUpdateGraph = false;
+	const FSPBlueprintToggleGeneratorResult Generated = FSPBlueprintToggleGenerator::Generate(Classic);
+	if (!Generated.bSuccess)
+	{
+		AddError(Generated.ToDisplayString());
+		return false;
+	}
+	UAnimInstance* Follow = ApplyMode(EMode::FollowToggle);
+	if (!Follow)
+	{
+		return false;
+	}
+	const FIntProperty* State = FindFProperty<FIntProperty>(Follow->GetClass(), TEXT("BodyState"));
+	if (!TestNotNull(TEXT("Toggle variable"), State))
+	{
+		return false;
+	}
+	for (const int32 Value : { 0, 1, 0 })
+	{
+		State->SetPropertyValue_InContainer(Follow, Value);
+		Component->ShowMaterialSection(0, INDEX_NONE, Value != 0, 0);
+		Update(Follow);
+		TestEqual(TEXT("Toggle corrects the opposite external state"), Component->IsMaterialSectionShown(0, 0), Value == 0);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityFollowTest,
+	"SP.BlueprintToggleTool.SlotVisibility.FollowToggle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	UBlueprint* Save = FKismetEditorUtilities::CreateBlueprint(USaveGame::StaticClass(), Fixture.Package,
+		TEXT("SG_Visibility"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Temporary SaveGame"), Save))
+	{
+		return false;
+	}
+
+	FSPBlueprintToggleGeneratorParams Classic;
+	Classic.AnimBlueprintPath = Anim->GetPathName();
+	Classic.SaveGameBlueprintPath = Save->GetPathName();
+	Classic.ToggleVariableName = TEXT("BodyState");
+	Classic.KeyName = TEXT("K");
+	Classic.MaterialIDs = { 1 };
+	Classic.bSaveAssets = false;
+	const FSPBlueprintToggleGeneratorResult Generated = FSPBlueprintToggleGenerator::Generate(Classic);
+	if (!Generated.bSuccess)
+	{
+		AddError(Generated.ToDisplayString());
+		return false;
+	}
+
+	FSPNestedToggleGeneratorParams Tree;
+	Tree.AnimBlueprintPath = Classic.AnimBlueprintPath;
+	Tree.SaveGameBlueprintPath = Classic.SaveGameBlueprintPath;
+	Tree.CharacterName = TEXT("TestCharacter");
+	Tree.Graph.Name = TEXT("DressTree");
+	Tree.bSaveAssets = false;
+	FSPNestedToggleSwitch& Parent = Tree.Graph.Switches.AddDefaulted_GetRef();
+	Parent.NodeId = TEXT("Outer");
+	Parent.KeyName = TEXT("J");
+	Parent.VariableName = TEXT("OuterState");
+	FSPNestedToggleSwitch& Child = Tree.Graph.Switches.AddDefaulted_GetRef();
+	Child.NodeId = TEXT("Inner");
+	Child.KeyName = TEXT("L");
+	Child.VariableName = TEXT("InnerState");
+	Child.ParentNodeId = TEXT("Outer");
+	Child.ParentOption = 1;
+	FSPNestedTogglePart& Part = Tree.Graph.Parts.AddDefaulted_GetRef();
+	Part.NodeId = TEXT("DressPart");
+	Part.MaterialIDs = { 2 };
+	Part.Path = { { TEXT("Outer"), 1 }, { TEXT("Inner"), 0 } };
+	const FSPNestedToggleGeneratorResult GeneratedTree = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+	if (!GeneratedTree.bSuccess)
+	{
+		AddError(GeneratedTree.ToDisplayString());
+		return false;
+	}
+
+	const TArray<FSPSlotVisibilityRule> Follow = { { TEXT("Body"), 1, EMode::FollowToggle }, { TEXT("Dress"), 2, EMode::FollowToggle } };
+	// Two states in each classic initialize/update handler, plus the tree's Apply.
+	if (!ApplyAndCheck(*this, Anim, Follow, 5) || !ApplyAndCheck(*this, Anim, Follow, 5))
+	{
+		return false;
+	}
+	FString Error;
+	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	TArray<SPSlotVisibilitySource::FTerm> Terms;
+	TestTrue(TEXT("Classic state zero shows the body"),
+		SPSlotVisibilitySource::Resolve(Graph, 1, Terms, Error) && Terms.Num() == 1 && Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("BodyState"), 0 }));
+	TestTrue(TEXT("Tree visibility requires both state variables"),
+		SPSlotVisibilitySource::Resolve(Graph, 2, Terms, Error) && Terms.Num() == 2
+		&& Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("OuterState"), 1 }) && Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("InnerState"), 0 }));
+	if (!CheckDressPath(*this, Anim, 0))
+	{
+		return false;
+	}
+	Part.Path[1].Option = 1;
+	const FSPNestedToggleGeneratorResult Refreshed = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+	if (!Refreshed.bSuccess)
+	{
+		AddError(Refreshed.ToDisplayString());
+		return false;
+	}
+	// Regenerating the tree alone must update existing FollowToggle rules.
+	return CheckDressPath(*this, Anim, 1) && ApplyAndCheck(*this, Anim, {}, 5);
+}
+
+#endif

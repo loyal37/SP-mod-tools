@@ -1,10 +1,11 @@
 # SP Blueprint Toggle Tool
 
-Version 1.0.0 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.0 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
 - Generate show/hide Blueprints for one or several material sections.
+- Keep individual custom slots visible, hidden or synchronized with an existing visibility toggle.
 - Cycle between material groups of different sizes with `5+6;8+10+12`; a semicolon cycle does not add a hide-all state.
 - Generate multi-texture cycle Blueprints for one or several material slots.
 - Generate runtime RGB channel gain tuners for the `LightMap` and `ID_Tex` of existing materials, without packaging new materials.
@@ -50,6 +51,25 @@ The character picker starts at `/Game/ArtRes/CharRes/Hero`. Selecting `Rosy/Defa
 
 In `Texture switch` mode, `Analyze` next to `Material Slot(s)` analyzes the current AnimBP's preview skeletal mesh and groups the slots that use the same material. Picking a group fills in all of its slot IDs and the `Source Material`. The group list shows each material's thumbnail.
 When picking `Texture 1/2/...`, the texture list is limited to the character folder chosen in `Settings` and its subfolders, so textures of other characters are not picked by mistake.
+
+### Slot Visibility / 槽位显隐
+
+1. Select the Animation Blueprint in **Settings**. Set its preview mesh to the character mesh and bind it as the mesh's Post Process Anim Blueprint.
+2. To follow a key or tree, first generate a **Material visibility** switch or compile a **Toggle Tree** visibility part for that material ID. Material and texture swaps alone have no visibility state.
+3. Open **Slot Visibility** and choose a mode for each slot. Custom slot names must be unique. No character database or original game slot names are required.
+
+| Mode | Effect |
+| --- | --- |
+| 游戏控制 / Game | Removes the correction for this slot. Existing toggle nodes remain active. |
+| 始终显示 / Always show | Restores a hidden slot, including after a toggle hides it. |
+| 始终隐藏 / Always hide | Hides a slot when it becomes visible. |
+| 跟随切换 / Follow toggle | Uses the existing switch state or the full path of parent and child states in the tree. Conflicting switches are rejected. |
+
+Click **Apply** to rebuild and compile the Animation Blueprint. Undo is available. Save the changed assets manually and cook the mesh and Animation Blueprint together. Include the SaveGame Blueprint when using toggles. To clear all corrections, choose **Reset all** and apply.
+
+The generated nodes look up each slot by name on the owning mesh during animation initialization and updates. They check each preview LOD that exists at runtime and call `ShowMaterialSection` only when the section differs from the requested state. The pass does not trigger key handlers, save operations or panel effects. Regenerating a visibility switch or tree refreshes the conditions. After reordering material slots, refresh the toggle IDs and regenerate the relevant switches before applying the rules again.
+
+The mesh must run the Animation Blueprint for corrections to take effect. A stopped animation update, a hidden component or a missing mesh cannot be fixed by section visibility.
 
 ### Material group cycles
 

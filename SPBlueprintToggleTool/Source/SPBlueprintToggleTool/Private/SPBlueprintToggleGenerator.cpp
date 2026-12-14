@@ -1,8 +1,11 @@
 // Blueprint generation for every toggle mode (visibility, texture, material, RGB tuner) and the toggle tree.
 
 #include "SPBlueprintToggleGenerator.h"
+#include "SPBlueprintNodeHelpers.h"
+#include "SPSlotVisibility.h"
 
 #include "Algo/Unique.h"
+#include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkinnedMeshComponent.h"
@@ -678,7 +681,7 @@ namespace SPToggleGenerator
 		return Node ? Node->FindPin(PinName) : nullptr;
 	}
 
-	static UEdGraphPin* FindSelfPin(UEdGraphNode* Node)
+	UEdGraphPin* FindSelfPin(UEdGraphNode* Node)
 	{
 		if (UEdGraphPin* Pin = FindAnyPin(Node, UEdGraphSchema_K2::PN_Self))
 		{
@@ -710,7 +713,7 @@ namespace SPToggleGenerator
 		return nullptr;
 	}
 
-	static bool Connect(UEdGraphPin* A, UEdGraphPin* B, FSPBlueprintToggleGeneratorResult& Result, const FString& Label)
+	bool Connect(UEdGraphPin* A, UEdGraphPin* B, FSPBlueprintToggleGeneratorResult& Result, const FString& Label)
 	{
 		if (!A || !B)
 		{
@@ -752,7 +755,7 @@ namespace SPToggleGenerator
 		return Node->IsA<UEdGraphNode_Comment>() ? 1200 : 240;
 	}
 
-	static int32 FindNextLayoutBaseY(UEdGraph* Graph)
+	int32 FindNextLayoutBaseY(UEdGraph* Graph, TConstArrayView<UEdGraphNode*> Exclude)
 	{
 		constexpr int32 DefaultBaseY = 300;
 		if (!Graph)
@@ -763,7 +766,7 @@ namespace SPToggleGenerator
 		int32 MaxBottom = MIN_int32;
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
-			if (!Node)
+			if (!Node || Exclude.Contains(Node))
 			{
 				continue;
 			}
@@ -779,7 +782,7 @@ namespace SPToggleGenerator
 		return FMath::Max(DefaultBaseY, SnapY(MaxBottom + 700));
 	}
 
-	static UEdGraphNode_Comment* SpawnCommentBox(
+	UEdGraphNode_Comment* SpawnCommentBox(
 		UEdGraph* Graph,
 		const FString& Label,
 		const FVector2D Position,
@@ -810,7 +813,7 @@ namespace SPToggleGenerator
 		return Comment;
 	}
 
-	static void AddNodesToComment(UEdGraphNode_Comment* Comment, const TArray<UEdGraphNode*>& Nodes)
+	void AddNodesToComment(UEdGraphNode_Comment* Comment, const TArray<UEdGraphNode*>& Nodes)
 	{
 		if (!Comment)
 		{
@@ -886,7 +889,7 @@ namespace SPToggleGenerator
 		}
 	}
 
-	static void SetDefaultValue(UEdGraphPin* Pin, const FString& Value)
+	void SetDefaultValue(UEdGraphPin* Pin, const FString& Value)
 	{
 		if (Pin)
 		{
@@ -902,7 +905,7 @@ namespace SPToggleGenerator
 		}
 	}
 
-	static UK2Node_CallFunction* SpawnCall(UEdGraph* Graph, UClass* OwnerClass, const FName FunctionName, const FVector2D Position, FSPBlueprintToggleGeneratorResult& Result)
+	UK2Node_CallFunction* SpawnCall(UEdGraph* Graph, UClass* OwnerClass, const FName FunctionName, const FVector2D Position, FSPBlueprintToggleGeneratorResult& Result)
 	{
 		UFunction* Function = OwnerClass ? OwnerClass->FindFunctionByName(FunctionName) : nullptr;
 		if (!Function)
@@ -933,7 +936,7 @@ namespace SPToggleGenerator
 			});
 	}
 
-	static UK2Node_CommutativeAssociativeBinaryOperator* SpawnBooleanOperator(UEdGraph* Graph, const FName FunctionName, const FVector2D Position, const int32 InputCount, FSPBlueprintToggleGeneratorResult& Result)
+	UK2Node_CommutativeAssociativeBinaryOperator* SpawnBooleanOperator(UEdGraph* Graph, const FName FunctionName, const FVector2D Position, const int32 InputCount, FSPBlueprintToggleGeneratorResult& Result)
 	{
 		UFunction* Function = UKismetMathLibrary::StaticClass()->FindFunctionByName(FunctionName);
 		if (!Function)
@@ -961,7 +964,7 @@ namespace SPToggleGenerator
 		return Node;
 	}
 
-	static UK2Node_VariableGet* SpawnVariableGet(UEdGraph* Graph, const FName VariableName, UClass* SourceClass, const FVector2D Position)
+	UK2Node_VariableGet* SpawnVariableGet(UEdGraph* Graph, const FName VariableName, UClass* SourceClass, const FVector2D Position)
 	{
 		return FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_VariableGet>(
 			Graph,
@@ -999,7 +1002,7 @@ namespace SPToggleGenerator
 			});
 	}
 
-	static UK2Node_IfThenElse* SpawnBranch(UEdGraph* Graph, const FVector2D Position)
+	UK2Node_IfThenElse* SpawnBranch(UEdGraph* Graph, const FVector2D Position)
 	{
 		return FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_IfThenElse>(Graph, Position, EK2NewNodeFlags::None);
 	}
@@ -1110,7 +1113,7 @@ namespace SPToggleGenerator
 		return Sequence->GetThenPinGivenIndex(OldCount);
 	}
 
-	static UEdGraphPin* GetEventExecutionEntry(UEdGraph* Graph, const FName EventName, const FVector2D EventPosition, FSPBlueprintToggleGeneratorResult& Result)
+	UEdGraphPin* GetEventExecutionEntry(UEdGraph* Graph, const FName EventName, const FVector2D EventPosition, FSPBlueprintToggleGeneratorResult& Result)
 	{
 		UK2Node_Event* EventNode = FindOrCreateAnimEvent(Graph, EventName, EventPosition, Result);
 		if (!EventNode)
@@ -1318,7 +1321,7 @@ namespace SPToggleGenerator
 		return FMath::Max(2, GetMaterialVisibilityGroups(Params).Num() + (Params.bIncludeHiddenMaterialState ? 1 : 0));
 	}
 
-	static UK2Node_ExecutionSequence* SpawnSequence(UEdGraph* Graph, const FVector2D Position, const int32 ThenCount)
+	UK2Node_ExecutionSequence* SpawnSequence(UEdGraph* Graph, const FVector2D Position, const int32 ThenCount)
 	{
 		UK2Node_ExecutionSequence* Sequence = FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_ExecutionSequence>(
 			Graph,
@@ -4268,6 +4271,13 @@ FSPBlueprintToggleGeneratorResult FSPBlueprintToggleGenerator::Generate(const FS
 		GenerateUpdateGraph(AnimBlueprint, SaveClass, ToggleVariable, SaveVariable, MIDVariables, SlotName, Params, TextureStatesByMaterial, MaterialInterfaces, NextLayoutBaseY, Result);
 	}
 
+	FString VisibilityError;
+	if (Params.Mode == ESPBlueprintToggleMode::MaterialSection && Result.Errors.IsEmpty()
+		&& !FSPSlotVisibility::RefreshBindings(Cast<UAnimBlueprint>(AnimBlueprint), VisibilityError))
+	{
+		Result.Errors.Add(VisibilityError);
+	}
+
 	FBlueprintEditorUtils::MarkBlueprintAsModified(AnimBlueprint);
 	FBlueprintEditorUtils::MarkBlueprintAsModified(SaveBlueprint);
 	FKismetEditorUtilities::CompileBlueprint(SaveBlueprint);
@@ -4281,7 +4291,7 @@ FSPBlueprintToggleGeneratorResult FSPBlueprintToggleGenerator::Generate(const FS
 		Result.Errors.Add(TEXT("The Animation Blueprint has compile errors after generation."));
 	}
 
-	if (Params.bSaveAssets)
+	if (Params.bSaveAssets && Result.Errors.IsEmpty())
 	{
 		TArray<UPackage*> Packages;
 		Packages.AddUnique(AnimBlueprint->GetOutermost());
@@ -4560,6 +4570,12 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 		FVector2D(MaxX - MinX + 900.0f, MaxY - MinY + 700.0f),
 		FLinearColor(0.34f, 0.17f, 0.06f, 1.0f));
 	AddNodesToComment(Comment, Context.Nodes);
+
+	FString VisibilityError;
+	if (Inner.Errors.IsEmpty() && !FSPSlotVisibility::RefreshBindings(Cast<UAnimBlueprint>(AnimBlueprint), VisibilityError))
+	{
+		Inner.Errors.Add(VisibilityError);
+	}
 
 	FBlueprintEditorUtils::MarkBlueprintAsModified(AnimBlueprint);
 	FBlueprintEditorUtils::MarkBlueprintAsModified(SaveBlueprint);
