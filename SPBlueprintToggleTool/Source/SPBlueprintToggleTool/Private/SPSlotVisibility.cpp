@@ -530,7 +530,7 @@ bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVis
 	return true;
 }
 
-bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Error)
+bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Error, const TSet<int32>& TreeVisibilitySlots)
 {
 	if (!Blueprint)
 	{
@@ -541,8 +541,18 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 	{
 		return false;
 	}
-	if (!Rules.ContainsByPredicate([](const FSPSlotVisibilityRule& Rule)
-		{ return Rule.Mode == ESPSlotVisibilityMode::FollowToggle; }))
+	// An unconditional show would undo the tree's hide on every update.
+	// Stage changes locally so Replace can validate all sources before swapping rules.
+	bool bNeedsRefresh = false;
+	for (FSPSlotVisibilityRule& Rule : Rules)
+	{
+		if (Rule.Mode == ESPSlotVisibilityMode::AlwaysShow && TreeVisibilitySlots.Contains(Rule.MaterialID))
+		{
+			Rule.Mode = ESPSlotVisibilityMode::FollowToggle;
+		}
+		bNeedsRefresh |= Rule.Mode == ESPSlotVisibilityMode::FollowToggle;
+	}
+	if (!bNeedsRefresh)
 	{
 		return true;
 	}

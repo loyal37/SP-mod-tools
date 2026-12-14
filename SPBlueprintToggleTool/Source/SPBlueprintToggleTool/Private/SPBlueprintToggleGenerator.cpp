@@ -31,6 +31,7 @@
 #include "K2Node_Event.h"
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
+#include "K2Node_Message.h"
 #include "K2Node_SwitchInteger.h"
 #include "K2Node_VariableGet.h"
 #include "K2Node_VariableSet.h"
@@ -3043,11 +3044,11 @@ namespace SPToggleGenerator
 	}
 
 	// Same recovery strategy as RemoveTextureTunerGroup, keyed by an arbitrary comment prefix.
-	static void RemoveManagedCommentGroups(UEdGraph* Graph, const FString& Prefix)
+	static FString RemoveManagedCommentGroups(UEdGraph* Graph, const FString& Prefix)
 	{
 		if (!Graph)
 		{
-			return;
+			return {};
 		}
 		TArray<UEdGraphNode_Comment*> Comments;
 		for (UEdGraphNode* Node : Graph->Nodes)
@@ -3057,6 +3058,7 @@ namespace SPToggleGenerator
 				Comments.Add(Comment);
 			}
 		}
+		const FString PreviousMetadata = Comments.Num() == 1 ? Comments[0]->NodeComment : FString();
 		for (UEdGraphNode_Comment* Comment : Comments)
 		{
 			TArray<UEdGraphNode*> Members = GetNodesUnderComment(Comment);
@@ -3083,6 +3085,7 @@ namespace SPToggleGenerator
 			}
 			Graph->RemoveNode(Comment);
 		}
+		return PreviousMetadata;
 	}
 
 	static void RemoveCustomEventNodes(UEdGraph* Graph, const FName EventName)
@@ -3111,6 +3114,7 @@ namespace SPToggleGenerator
 		FString CharacterName;
 		FSPBlueprintToggleGeneratorParams SectionParams;
 		TArray<UEdGraphNode*> Nodes;
+		TMap<FName, UEdGraphPin*> KeyHandlerInputs;
 
 		void Track(std::initializer_list<UEdGraphNode*> NewNodes)
 		{
@@ -3884,7 +3888,10 @@ namespace SPToggleGenerator
 		Connect(FindAnyPin(And, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Branch, UEdGraphSchema_K2::PN_Condition), Result, TEXT("AND -> Branch condition"));
 		Connect(FindAnyPin(GetState, Variable.VariableName), FindAnyPin(Add, TEXT("A")), Result, TEXT("State -> Add"));
 		Connect(FindAnyPin(Add, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Mod, TEXT("A")), Result, TEXT("Add -> Percent"));
-		Connect(FindAnyPin(Branch, UEdGraphSchema_K2::PN_Then), GetSchema()->FindExecutionPin(*SetState, EGPD_Input), Result, TEXT("Pressed -> Set state"));
+		UEdGraphPin* HandlerInput = GetSchema()->FindExecutionPin(*SetState, EGPD_Input);
+		Connect(FindAnyPin(Branch, UEdGraphSchema_K2::PN_Then), HandlerInput, Result, TEXT("Pressed -> Set state"));
+		// All keys for one variable perform the same increment, save and apply.
+		Context.KeyHandlerInputs.FindOrAdd(Variable.VariableName, HandlerInput);
 		Connect(FindAnyPin(Mod, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(SetState, Variable.VariableName), Result, TEXT("Percent -> Set state"));
 		Connect(GetSchema()->FindExecutionPin(*SetState, EGPD_Output), GetSchema()->FindExecutionPin(*CreateSave, EGPD_Input), Result, TEXT("Set state -> CreateSave"));
 		Connect(GetSchema()->FindExecutionPin(*CreateSave, EGPD_Output), GetSchema()->FindExecutionPin(*SetSaveValue, EGPD_Input), Result, TEXT("CreateSave -> Set save"));
@@ -3897,6 +3904,94 @@ namespace SPToggleGenerator
 		// Both exits continue to the next handler so several keys can be handled in one frame.
 		OutContinuePins = { FindAnyPin(Branch, UEdGraphSchema_K2::PN_Else), GetSchema()->FindExecutionPin(*Apply, EGPD_Output) };
 		return true;
+	}
+
+	static FName GetPanelVariable(const UEdGraphPin* Input)
+	{
+		if (!Input || Input->LinkedTo.Num() != 1)
+		{
+			return NAME_None;
+		}
+		const UK2Node_VariableGet* Getter = Cast<UK2Node_VariableGet>(Input->LinkedTo[0]->GetOwningNode());
+		return Getter && Getter->VariableReference.IsSelfContext() ? Getter->VariableReference.GetMemberName() : NAME_None;
+	}
+
+	// The optional SP Panel plugin keeps a live sync message per tree row. It
+	// survives removal of the old key handlers, even in previously broken graphs.
+	// Row numbers include non-tree controls, so never infer them from tree order.
+	void RestorePanelTreeRows(UEdGraph* Graph, const TMap<FName, UEdGraphPin*>& KeyHandlerInputs,
+		const FString& PreviousMetadata, const FString& Metadata, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		UK2Node_Event* Request = FindEventNode(Graph, TEXT("RequestToggle"));
+		if (!Request || PreviousMetadata.IsEmpty() || !Request->EventReference.GetMemberParentClass())
+		{
+			return;
+		}
+		UEdGraphPin* Exec = GetSchema()->FindExecutionPin(*Request, EGPD_Output);
+		UEdGraphPin* Index = FindPin(Request, TEXT("ToggleIndex"), EGPD_Output);
+		UK2Node_SwitchInteger* Dispatch = Exec && Exec->LinkedTo.Num() == 1
+			? Cast<UK2Node_SwitchInteger>(Exec->LinkedTo[0]->GetOwningNode()) : nullptr;
+		if (!Dispatch || !Index || !Index->LinkedTo.Contains(FindPin(Dispatch, TEXT("Selection"), EGPD_Input)))
+		{
+			return;
+		}
+
+		TMap<int32, FName> Rows;
+		TArray<FString> OtherTrees;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (Node && Node->IsA<UEdGraphNode_Comment>() && Node->NodeComment.StartsWith(NestedToggleCommentPrefix))
+			{
+				OtherTrees.Add(Node->NodeComment);
+			}
+			UK2Node_Message* Sync = Cast<UK2Node_Message>(Node);
+			if (!Sync || Sync->FunctionReference.GetMemberName() != TEXT("SyncTreeToggleState")
+				|| Sync->FunctionReference.GetMemberParentClass() != Request->EventReference.GetMemberParentClass()
+				|| GetPanelVariable(FindSelfPin(Sync)) != TEXT("SPPanelWidget"))
+			{
+				continue;
+			}
+			const UEdGraphPin* Row = FindPin(Sync, TEXT("ToggleIndex"), EGPD_Input);
+			const UEdGraphPin* State = FindPin(Sync, TEXT("State"), EGPD_Input);
+			int32 RowIndex = INDEX_NONE;
+			if (!Row || !Row->LinkedTo.IsEmpty() || !LexTryParseString(RowIndex, *Row->DefaultValue) || RowIndex < 0)
+			{
+				continue;
+			}
+			const FName Variable = State && State->PinType.PinCategory == UEdGraphSchema_K2::PC_Int
+				? GetPanelVariable(State) : NAME_None;
+			FName& Existing = Rows.FindOrAdd(RowIndex, Variable);
+			if (Existing != Variable)
+			{
+				Existing = NAME_None;
+			}
+		}
+
+		bool bRescan = Metadata != PreviousMetadata;
+		for (const TPair<int32, FName>& Row : Rows)
+		{
+			UEdGraphPin* Case = FindPin(Dispatch, FName(*FString::FromInt(Row.Key)), EGPD_Output);
+			if (!Case || !Case->LinkedTo.IsEmpty())
+			{
+				continue;
+			}
+			const FString Field = FString::Printf(TEXT(";Switch=%s,"), *Row.Value.ToString());
+			UEdGraphPin* Handler = KeyHandlerInputs.FindRef(Row.Value);
+			if (!Handler || Row.Value.IsNone() || !PreviousMetadata.Contains(Field)
+				|| OtherTrees.ContainsByPredicate([&Field](const FString& Tree) { return Tree.Contains(Field); }))
+			{
+				bRescan = true;
+				continue;
+			}
+			if (Connect(Case, Handler, Result, TEXT("Panel request -> tree key handler")))
+			{
+				Result.Messages.Add(FString::Printf(TEXT("Restored panel row %d for %s."), Row.Key + 1, *Row.Value.ToString()));
+			}
+		}
+		if (bRescan || Rows.IsEmpty())
+		{
+			Result.Messages.Add(TEXT("Rescan and regenerate the SP panel to update its rows and option labels."));
+		}
 	}
 
 	static FString BuildNestedMetadata(const FSPNestedToggleGraph& Graph, const FSPNestedToggleCompiledGraph& Compiled, const FName ApplyEvent)
@@ -4459,7 +4554,7 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 	}
 
 	// The tree is one managed region: replace it as a whole, never append.
-	RemoveManagedCommentGroups(Context.Graph, MakeNestedToggleMetadataPrefix(Compiled.Name));
+	const FString PreviousMetadata = RemoveManagedCommentGroups(Context.Graph, MakeNestedToggleMetadataPrefix(Compiled.Name));
 	RemoveCustomEventNodes(Context.Graph, Context.ApplyEvent);
 	// Slot variables of slots this tree no longer switches.
 	{
@@ -4552,6 +4647,7 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 	}
 
 	const FString Metadata = BuildNestedMetadata(Params.Graph, Compiled, Context.ApplyEvent);
+	RestorePanelTreeRows(Context.Graph, Context.KeyHandlerInputs, PreviousMetadata, Metadata, Inner);
 	float MinX = LeftX;
 	float MinY = InitY;
 	float MaxX = LeftX;
@@ -4571,8 +4667,16 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 		FLinearColor(0.34f, 0.17f, 0.06f, 1.0f));
 	AddNodesToComment(Comment, Context.Nodes);
 
+	TSet<int32> TreeVisibilitySlots;
+	for (const FSPNestedToggleCompiledPart& Part : Compiled.Parts)
+	{
+		if (!Part.Conditions.IsEmpty())
+		{
+			TreeVisibilitySlots.Append(Part.MaterialIDs);
+		}
+	}
 	FString VisibilityError;
-	if (Inner.Errors.IsEmpty() && !FSPSlotVisibility::RefreshBindings(Cast<UAnimBlueprint>(AnimBlueprint), VisibilityError))
+	if (Inner.Errors.IsEmpty() && !FSPSlotVisibility::RefreshBindings(Cast<UAnimBlueprint>(AnimBlueprint), VisibilityError, TreeVisibilitySlots))
 	{
 		Inner.Errors.Add(VisibilityError);
 	}

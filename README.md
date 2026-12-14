@@ -36,7 +36,9 @@ The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds
 | Always hide | Hide a slot whenever it becomes visible. |
 | Follow toggle | Keep the slot in sync with a generated key switch or the full path through a toggle tree. |
 
-For example, choose **Always show** for a custom `Body` slot that should stay visible. If a key should also be able to hide it, generate a visibility switch for that slot and choose **Follow toggle**.
+Starting with the 1.1.3 source build, compiling a **Toggle Tree** automatically changes **Always show** to **Follow toggle** for slots connected to a switch option. For example, connect `Body` to Option 2 and select an empty Option 1 as the initial option to start hidden. A saved character state takes precedence over that initial option. For a standalone visibility switch, choose **Follow toggle** manually.
+
+Compiling the tree also reconnects existing SP panel buttons to their key handlers when the panel row and variable match. If you change the option layout, rescan and regenerate the panel so its labels and ON/OFF direction match the tree.
 
 ## More tools
 

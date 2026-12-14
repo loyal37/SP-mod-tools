@@ -17,6 +17,8 @@ struct FSPBlueprintToggleGeneratorResult;
 namespace SPToggleGenerator
 {
 	bool Connect(UEdGraphPin* A, UEdGraphPin* B, FSPBlueprintToggleGeneratorResult& Result, const FString& Label);
+	void RestorePanelTreeRows(UEdGraph* Graph, const TMap<FName, UEdGraphPin*>& KeyHandlerInputs,
+		const FString& PreviousMetadata, const FString& Metadata, FSPBlueprintToggleGeneratorResult& Result);
 	int32 FindNextLayoutBaseY(UEdGraph* Graph, TConstArrayView<UEdGraphNode*> Exclude = {});
 	UEdGraphNode_Comment* SpawnCommentBox(
 		UEdGraph* Graph,

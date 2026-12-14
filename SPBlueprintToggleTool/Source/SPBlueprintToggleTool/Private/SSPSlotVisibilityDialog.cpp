@@ -194,7 +194,7 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 			[
 				SNew(STextBlock).AutoWrapText(true)
-				.Text(LOCTEXT("Hint", "“始终显示”和“始终隐藏”会覆盖按键切换。要保留按键控制，请先生成该槽的显隐切换或编译切换树，再选“跟随切换”。应用后请手动保存动画蓝图。"))
+				.Text(LOCTEXT("Hint", "编译切换树时，接到切换选项的“始终显示”槽会自动改为“跟随切换”。普通显隐切换需手动选“跟随切换”。“始终隐藏”仍会覆盖切换。应用后请保存动画蓝图。"))
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[

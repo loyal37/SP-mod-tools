@@ -22,6 +22,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/SaveGame.h"
 #include "K2Node_CallFunction.h"
+#include "K2Node_Event.h"
+#include "K2Node_IfThenElse.h"
+#include "K2Node_Message.h"
+#include "K2Node_SwitchInteger.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -531,6 +535,170 @@ bool FSPSlotVisibilityRuntimeTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Toggle corrects the opposite external state"), Component->IsMaterialSectionShown(0, 0), Value == 0);
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityTreeBindingTest,
+	"SP.BlueprintToggleTool.SlotVisibility.TreeBinding",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityTreeBindingTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	UBlueprint* Save = FKismetEditorUtilities::CreateBlueprint(USaveGame::StaticClass(), Fixture.Package,
+		TEXT("SG_TreeBinding"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Temporary SaveGame"), Save))
+	{
+		return false;
+	}
+	Fixture.Mesh->GetMaterials().AddDefaulted_GetRef().MaterialSlotName = TEXT("GameSlot");
+	Fixture.Mesh->GetMaterials().AddDefaulted_GetRef().MaterialSlotName = TEXT("OtherSlot");
+	TArray<FSPSlotVisibilityRule> Rules = {
+		{ TEXT("Original"), 0, EMode::AlwaysShow },
+		{ TEXT("Body"), 1, EMode::AlwaysShow },
+		{ TEXT("Dress"), 2, EMode::AlwaysHide },
+		{ TEXT("GameSlot"), 3, EMode::Game },
+		{ TEXT("OtherSlot"), 4, EMode::AlwaysShow }
+	};
+	if (!ApplyAndCheck(*this, Anim, Rules, 0))
+	{
+		return false;
+	}
+
+	FSPBlueprintToggleGeneratorParams Classic;
+	Classic.AnimBlueprintPath = Anim->GetPathName();
+	Classic.SaveGameBlueprintPath = Save->GetPathName();
+	Classic.ToggleVariableName = TEXT("OtherState");
+	Classic.KeyName = TEXT("K");
+	Classic.MaterialIDs = { 4 };
+	Classic.bSaveAssets = false;
+	const FSPBlueprintToggleGeneratorResult Generated = FSPBlueprintToggleGenerator::Generate(Classic);
+	if (!Generated.bSuccess)
+	{
+		AddError(Generated.ToDisplayString());
+		return false;
+	}
+	if (!CheckGraph(*this, Anim, Rules, 4))
+	{
+		return false;
+	}
+
+	FSPNestedToggleGeneratorParams Tree;
+	Tree.AnimBlueprintPath = Classic.AnimBlueprintPath;
+	Tree.SaveGameBlueprintPath = Classic.SaveGameBlueprintPath;
+	Tree.CharacterName = TEXT("TestCharacter");
+	Tree.Graph.Name = TEXT("BodyTree");
+	Tree.bSaveAssets = false;
+	FSPNestedToggleSwitch& Switch = Tree.Graph.Switches.AddDefaulted_GetRef();
+	Switch.NodeId = TEXT("Test");
+	Switch.VariableName = TEXT("BodyState");
+	Switch.KeyName = TEXT("ctrl 5");
+	Switch.InitialOption = 0;
+	Tree.Graph.Parts.Add({ TEXT("Switched"), { 1, 2, 3 }, { { TEXT("Test"), 1 } } });
+	Tree.Graph.Parts.Add({ TEXT("Direct"), { 0 }, {} });
+	Rules[1].Mode = EMode::FollowToggle;
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		const FSPNestedToggleGeneratorResult Result = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+		if (!Result.bSuccess)
+		{
+			AddError(Result.ToDisplayString());
+			return false;
+		}
+		if (!CheckGraph(*this, Anim, Rules, 8))
+		{
+			return false;
+		}
+		UClass* Class = Anim->GeneratedClass.Get();
+		const auto* State = Class ? FindFProperty<FIntProperty>(Class, TEXT("BodyState")) : nullptr;
+		TestTrue(TEXT("The compiled default selects option 1"),
+			State && State->GetPropertyValue_InContainer(Class->GetDefaultObject()) == 0);
+		const auto* Write = Inspect(*this, Anim).Writes.FindRef(TEXT("Body"));
+		const auto* Equal = Write ? Cast<UK2Node_CallFunction>(InputSource(Write->FindPin(TEXT("bShow")))) : nullptr;
+		const auto* Variable = Equal ? Cast<UK2Node_VariableGet>(InputSource(Equal->FindPin(TEXT("A")))) : nullptr;
+		const UEdGraphPin* Option = Equal ? Equal->FindPin(TEXT("B")) : nullptr;
+		TestTrue(TEXT("Body sync hides on option 1 and shows on option 2"),
+			Variable && Variable->GetVarName() == TEXT("BodyState") && Equal->FunctionReference.GetMemberName() == TEXT("EqualEqual_IntInt")
+			&& Option && Option->LinkedTo.IsEmpty() && Option->DefaultValue == TEXT("1"));
+	}
+
+	// The other slot already has a classic switch. A conflicting tree must leave
+	// both its forced show and the existing Body binding intact.
+	Tree.Graph.Parts[0].MaterialIDs.Add(4);
+	const FSPNestedToggleGeneratorResult Conflict = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+	TestFalse(TEXT("Conflicting slot sources reject automatic binding"), Conflict.bSuccess);
+	TestTrue(TEXT("Conflict identifies the affected slot"), Conflict.ToDisplayString().Contains(TEXT("Slot 4 has conflicting visibility toggles")));
+	return CheckGraph(*this, Anim, Rules, 9);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPTreePanelBindingTest,
+	"SP.BlueprintToggleTool.SlotVisibility.PanelBinding",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPTreePanelBindingTest::RunTest(const FString& Parameters)
+{
+	// Reproduce the optional panel's pin layout without loading its editor plugin.
+	SPSlotVisibilityTests::FFixture Fixture;
+	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Fixture.Anim.Get());
+	if (!TestNotNull(TEXT("Event graph"), Graph))
+	{
+		return false;
+	}
+	using K2 = UEdGraphSchema_K2;
+	UK2Node_Event* Request = NewObject<UK2Node_Event>(Graph);
+	Request->bOverrideFunction = true;
+	Request->EventReference.SetExternalMember(TEXT("RequestToggle"), UInterface::StaticClass());
+	Graph->Nodes.Add(Request);
+	UK2Node_SwitchInteger* Dispatch = NewObject<UK2Node_SwitchInteger>(Graph);
+	Graph->Nodes.Add(Dispatch);
+	Request->CreatePin(EGPD_Output, K2::PC_Exec, K2::PN_Then)->MakeLinkTo(Dispatch->CreatePin(EGPD_Input, K2::PC_Exec, K2::PN_Execute));
+	Request->CreatePin(EGPD_Output, K2::PC_Int, TEXT("ToggleIndex"))->MakeLinkTo(Dispatch->CreatePin(EGPD_Input, K2::PC_Int, TEXT("Selection")));
+	TArray<UEdGraphPin*> Cases;
+	for (int32 Row = 0; Row < 5; ++Row)
+	{
+		Cases.Add(Dispatch->CreatePin(EGPD_Output, K2::PC_Exec, FName(*FString::FromInt(Row))));
+	}
+	auto AddSync = [Graph](int32 Row, FName Variable)
+	{
+		UK2Node_Message* Sync = NewObject<UK2Node_Message>(Graph);
+		Graph->Nodes.Add(Sync);
+		Sync->FunctionReference.SetExternalMember(TEXT("SyncTreeToggleState"), UInterface::StaticClass());
+		Sync->CreatePin(EGPD_Input, K2::PC_Int, TEXT("ToggleIndex"))->DefaultValue = FString::FromInt(Row);
+		auto LinkGetter = [Graph, Sync](FName Name, FName Category, FName PinName)
+		{
+			UK2Node_VariableGet* Getter = NewObject<UK2Node_VariableGet>(Graph);
+			Graph->Nodes.Add(Getter);
+			Getter->VariableReference.SetSelfMember(Name);
+			Getter->CreatePin(EGPD_Output, Category, Name)->MakeLinkTo(Sync->CreatePin(EGPD_Input, Category, PinName));
+		};
+		LinkGetter(TEXT("SPPanelWidget"), K2::PC_Object, K2::PN_Self);
+		LinkGetter(Variable, K2::PC_Int, TEXT("State"));
+	};
+	AddSync(3, TEXT("Body"));
+	AddSync(1, TEXT("Dress"));
+	AddSync(2, TEXT("Body"));
+	AddSync(2, TEXT("Dress"));
+	AddSync(4, TEXT("NewState"));
+	UEdGraphPin* Original = SPToggleGenerator::SpawnBranch(Graph, FVector2D::ZeroVector)->FindPin(K2::PN_Execute);
+	UEdGraphPin* Body = SPToggleGenerator::SpawnBranch(Graph, FVector2D::ZeroVector)->FindPin(K2::PN_Execute);
+	UEdGraphPin* Dress = SPToggleGenerator::SpawnBranch(Graph, FVector2D::ZeroVector)->FindPin(K2::PN_Execute);
+	Cases[1]->MakeLinkTo(Original);
+	const TMap<FName, UEdGraphPin*> Handlers = { { TEXT("Body"), Body }, { TEXT("Dress"), Dress }, { TEXT("NewState"), Dress } };
+	const FString Previous = TEXT("SP Toggle Tree - Test;Switch=Body,K,2;Switch=Dress,L,2");
+	FSPBlueprintToggleGeneratorResult Result;
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		SPToggleGenerator::RestorePanelTreeRows(Graph, Handlers, Previous, Previous, Result);
+		TestTrue(TEXT("Unrelated row stays empty"), Cases[0]->LinkedTo.IsEmpty());
+		TestTrue(TEXT("Existing target is preserved"), Cases[1]->LinkedTo.Num() == 1 && Cases[1]->LinkedTo.Contains(Original));
+		TestTrue(TEXT("Ambiguous row stays empty"), Cases[2]->LinkedTo.IsEmpty());
+		TestTrue(TEXT("Body reconnects once by variable"), Cases[3]->LinkedTo.Num() == 1 && Cases[3]->LinkedTo.Contains(Body));
+		TestTrue(TEXT("New variable cannot claim an old panel row"), Cases[4]->LinkedTo.IsEmpty());
+	}
+	return TestTrue(TEXT("No connection errors"), Result.Errors.IsEmpty());
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

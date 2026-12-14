@@ -1,6 +1,6 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.2 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.3 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
@@ -65,7 +65,13 @@ When picking `Texture 1/2/...`, the texture list is limited to the character fol
 | Always hide | Hides a slot when it becomes visible. |
 | Follow toggle | Uses the existing switch state or the full path of parent and child states in the tree. Conflicting switches are rejected. |
 
-Click **Apply** to rebuild and compile the Animation Blueprint. Undo is available. Save the changed assets manually and cook the mesh and Animation Blueprint together. Include the SaveGame Blueprint when using toggles. To clear all corrections, choose **Reset all** and apply.
+Compiling a **Toggle Tree** changes **Always show** to **Follow toggle** for slots on a visibility part connected to a switch option. **Game**, **Always hide**, unrelated slots and parts connected directly to **Generate** keep their modes. For a standalone visibility switch, select **Follow toggle** manually.
+
+To start with a hidden part, leave Option 1 empty, connect the part to Option 2 and select Option 1 as the initial state. An existing save for that switch takes precedence. To upgrade an existing tree, compile it once in the new editor plugin.
+
+If you use SP Panel System, compiling the tree reconnects matching panel rows to the same handlers as their hotkeys. The generator uses the panel's live sync variables to recover missing links and leaves connected rows alone. Rescan and regenerate the panel if the row mapping is ambiguous or if you change the variables, option order, labels or parent conditions. The widget stores its own ON/OFF direction.
+
+Click **Apply** to rebuild and compile the Animation Blueprint after manual slot edits. Undo is available. Save the changed assets manually and cook the mesh and Animation Blueprint together. Include the SaveGame Blueprint when using toggles. To clear all corrections, choose **Reset all** and apply.
 
 The generated nodes look up each slot by name on the owning mesh during animation initialization and updates. They check each preview LOD that exists at runtime and call `ShowMaterialSection` only when the section differs from the requested state. The pass does not trigger key handlers, save operations or panel effects. Regenerating a visibility switch or tree refreshes the conditions. After reordering material slots, refresh the toggle IDs and regenerate the relevant switches before applying the rules again.
 
