@@ -1,6 +1,6 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.5 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.6 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
@@ -84,7 +84,13 @@ Save the changed assets manually and cook the mesh and Animation Blueprint toget
 
 The generated nodes look up each slot by name on the owning mesh during animation initialization and updates. They check each preview LOD that exists at runtime and call `ShowMaterialSection` only when the section differs from the requested state. The pass does not trigger key handlers, save operations or panel effects. Regenerating a visibility switch or tree refreshes the conditions. After reordering material slots, refresh the toggle IDs and regenerate the relevant switches before applying the rules again.
 
-The mesh must run the Animation Blueprint for corrections to take effect. A stopped animation update, a hidden component or a missing mesh cannot be fixed by section visibility.
+#### Character body visibility
+
+If the head appears without the body, open **Slot Visibility** and click **Apply** with your existing rules. Save and recook the Animation Blueprint. You can keep your custom slot names.
+
+The generated graph can restore the character's main mesh when the game hides the entire component. It requires an active post-process instance, a valid slot that should be shown, and a visible skeletal mesh attached to the body on the same character. The attached mesh asset name must contain `_Face` or `_Hair`. This check includes nested attachments. The graph changes only the main mesh's visibility flag and leaves each slot under its existing rule.
+
+The check skips actors and components marked **Hidden in Game**, disabled post-processing and selections where all managed slots should be hidden. It needs the Animation Blueprint to run. A scene that deliberately hides only the body while keeping the head visible can also meet these conditions. Check character swaps and cutscenes after upgrading.
 
 #### Formation preview
 

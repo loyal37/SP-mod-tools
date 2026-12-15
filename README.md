@@ -38,7 +38,9 @@ The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds
 | Always hide | Hide a slot whenever it becomes visible. |
 | Follow toggle | Keep the slot in sync with a generated key switch or the full path through a toggle tree. |
 
-In **v1.1.5**, click **Show all** to set every slot in one step. Slots with a generated visibility switch or a conditional tree part use **Follow toggle**. All other slots use **Always show**. Review the choices, adjust any exceptions and click **Apply**. The [slot visibility guide](SPBlueprintToggleTool/README.md#slot-visibility) explains how these choices update when you edit a switch.
+Click **Show all** to set every slot in one step. Slots with a generated visibility switch or a conditional tree part use **Follow toggle**. All other slots use **Always show**. Review the choices, adjust any exceptions and click **Apply**. The [slot visibility guide](SPBlueprintToggleTool/README.md#slot-visibility) explains how these choices update when you edit a switch.
+
+The **v1.1.6 source build** also checks for a hidden main body when a face or hair mesh is still visible. To update an existing character, reapply your slot rules, save the Animation Blueprint and recook it. See [character body visibility](SPBlueprintToggleTool/README.md#character-body-visibility) for the conditions and limitations.
 
 For a part that starts hidden, connect it to Option 2 in a **Toggle Tree** and select an empty Option 1 as the initial option. A saved character state takes precedence over that initial option.
 

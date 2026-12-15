@@ -20,6 +20,7 @@
 #include "Engine/World.h"
 #include "Factories/AnimBlueprintFactory.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/SaveGame.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_Event.h"
@@ -76,8 +77,10 @@ namespace SPSlotVisibilityTests
 	struct FCalls
 	{
 		int32 Original = 0;
+		int32 InstanceChecks = 0;
 		int32 PostProcessQueries = 0;
 		int32 PostProcessWrites = 0;
+		int32 BodyWrites = 0;
 		TArray<FName> Queries;
 		TMap<FName, const UK2Node_CallFunction*> Writes;
 	};
@@ -97,6 +100,24 @@ namespace SPSlotVisibilityTests
 					continue;
 				}
 				const FName Function = Call->FunctionReference.GetMemberName();
+				if (Function == TEXT("GetPostProcessInstance"))
+				{
+					++Out.InstanceChecks;
+					continue;
+				}
+				if (Function == TEXT("SetVisibility"))
+				{
+					++Out.BodyWrites;
+					const UEdGraphPin* Visible = Call->FindPin(TEXT("bNewVisibility"));
+					const UEdGraphPin* Propagate = Call->FindPin(TEXT("bPropagateToChildren"));
+					const UEdGraphPin* Exec = Call->FindPin(UEdGraphSchema_K2::PN_Execute);
+					Test.TestTrue(TEXT("Recovery only restores visibility"),
+						Visible && Visible->LinkedTo.IsEmpty() && Visible->DefaultValue.ToBool());
+					Test.TestTrue(TEXT("Recovery preserves child visibility"),
+						Propagate && Propagate->LinkedTo.IsEmpty() && Propagate->DefaultValue.Equals(TEXT("false"), ESearchCase::IgnoreCase));
+					Test.TestTrue(TEXT("Recovery setter has an execution path"), Exec && !Exec->LinkedTo.IsEmpty());
+					continue;
+				}
 				if (Function == TEXT("GetDisablePostProcessBlueprint"))
 				{
 					++Out.PostProcessQueries;
@@ -203,7 +224,13 @@ namespace SPSlotVisibilityTests
 		const FCalls Calls = Inspect(Test, Anim);
 		const auto Managed = Rules.FilterByPredicate([](const FSPSlotVisibilityRule& Rule) { return Rule.Mode != EMode::Game; });
 		const int32 ExpectedFormation = Managed.IsEmpty() ? 0 : 1;
-		Test.TestEqual(TEXT("Managed slots share one post-process check"), Calls.PostProcessQueries, ExpectedFormation);
+		const int32 ExpectedRecovery = Managed.ContainsByPredicate([](const FSPSlotVisibilityRule& Rule)
+		{
+			return Rule.Mode == EMode::AlwaysShow || Rule.Mode == EMode::FollowToggle;
+		}) ? 1 : 0;
+		Test.TestEqual(TEXT("Each component guard checks its active instance"), Calls.InstanceChecks, ExpectedFormation + ExpectedRecovery);
+		Test.TestEqual(TEXT("Each component guard checks post-processing"), Calls.PostProcessQueries, ExpectedFormation + ExpectedRecovery);
+		Test.TestEqual(TEXT("Showable slots share one body recovery"), Calls.BodyWrites, ExpectedRecovery);
 		Test.TestEqual(TEXT("Managed slots share one formation fix"), Calls.PostProcessWrites, ExpectedFormation);
 		Test.TestEqual(TEXT("Original toggle writes survive"), Calls.Original, ExpectedOriginalCalls);
 		Test.TestEqual(TEXT("One saved entry per managed slot"), Saved.Num(), Managed.Num());
@@ -427,6 +454,164 @@ bool FSPSlotVisibilityFormationRuntimeTest::RunTest(const FString& Parameters)
 		Component->DestroyComponent();
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityBodyRuntimeTest,
+	"SP.BlueprintToggleTool.SlotVisibility.BodyRuntime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityBodyRuntimeTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	USkeletalMesh* Source = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("Engine mesh"), Source)
+		|| !TestTrue(TEXT("Engine mesh has a material and LOD"), !Source->GetMaterials().IsEmpty() && Source->GetLODNum() > 0))
+	{
+		return false;
+	}
+	FEditorScriptExecutionGuard ScriptGuard;
+	for (EMode Mode : { EMode::AlwaysShow, EMode::FollowToggle })
+	{
+		FFixture Fixture;
+		UAnimBlueprint* Anim = Fixture.Anim.Get();
+		if (!TestNotNull(TEXT("Template AnimBP"), Anim))
+		{
+			return false;
+		}
+		USkeletalMesh* Mesh = DuplicateObject<USkeletalMesh>(Source, Fixture.Package, TEXT("SK_Test_C_Body01"));
+		Mesh->GetMaterials()[0].MaterialSlotName = TEXT("CustomBody");
+		const int32 HiddenSlot = Mesh->GetMaterials().AddDefaulted();
+		Mesh->GetMaterials()[HiddenSlot].MaterialSlotName = TEXT("CustomTrim");
+		Anim->TargetSkeleton = Mesh->GetSkeleton();
+		Anim->SetPreviewMesh(Mesh, false);
+		if (Mode == EMode::FollowToggle)
+		{
+			UBlueprint* Save = FKismetEditorUtilities::CreateBlueprint(USaveGame::StaticClass(), Fixture.Package,
+				TEXT("SG_BodyRuntime"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+			if (!TestNotNull(TEXT("Temporary SaveGame"), Save))
+			{
+				return false;
+			}
+			FSPBlueprintToggleGeneratorParams Classic;
+			Classic.AnimBlueprintPath = Anim->GetPathName();
+			Classic.SaveGameBlueprintPath = Save->GetPathName();
+			Classic.ToggleVariableName = TEXT("BodyState");
+			Classic.KeyName = TEXT("K");
+			Classic.MaterialIDs = { 0 };
+			Classic.bSaveAssets = false;
+			Classic.bGenerateUpdateGraph = false;
+			const auto Generated = FSPBlueprintToggleGenerator::Generate(Classic);
+			if (!TestTrue(Generated.ToDisplayString(), Generated.bSuccess))
+			{
+				return false;
+			}
+			// Keep the real switch as a binding source, but never load or create a save when the mesh registers.
+			for (UEdGraphNode* Node : FBlueprintEditorUtils::FindEventGraph(Anim)->Nodes)
+			{
+				auto* Event = Cast<UK2Node_Event>(Node);
+				if (Event && Event->GetFunctionName() == TEXT("BlueprintInitializeAnimation"))
+				{
+					Event->BreakAllNodeLinks();
+				}
+			}
+		}
+		if (!ApplyAndCheck(*this, Anim, { { TEXT("CustomBody"), 0, Mode }, { TEXT("CustomTrim"), HiddenSlot, EMode::AlwaysHide } },
+			Mode == EMode::FollowToggle ? 2 : 0))
+		{
+			return false;
+		}
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		if (!TestNotNull(TEXT("Temporary world"), World))
+		{
+			return false;
+		}
+		ON_SCOPE_EXIT { World->DestroyWorld(false); };
+		ACharacter* Owner = World->SpawnActor<ACharacter>();
+		USkeletalMeshComponent* Body = Owner ? Owner->GetMesh() : nullptr;
+		if (!TestNotNull(TEXT("Main character mesh"), Body))
+		{
+			return false;
+		}
+		Mesh->SetPostProcessAnimBlueprint(Anim->GeneratedClass.Get());
+		Body->SetSkinnedAssetAndUpdate(Mesh, false);
+		UAnimInstance* Instance = Body->GetPostProcessInstance();
+		if (!TestNotNull(TEXT("Body post-process instance"), Instance))
+		{
+			return false;
+		}
+		const auto Update = [Body, Instance]()
+		{
+			Body->SetVisibility(false);
+			float DeltaTime = 1.0f / 60.0f;
+			Instance->ProcessEvent(Instance->FindFunctionChecked(TEXT("BlueprintUpdateAnimation")), &DeltaTime);
+			return Body->GetVisibleFlag();
+		};
+		auto Attach = [Owner, Body, Source, &Fixture](FName AssetName)
+		{
+			USkeletalMeshComponent* Child = NewObject<USkeletalMeshComponent>(Owner);
+			Child->SetupAttachment(Body);
+			Child->SetSkinnedAssetAndUpdate(DuplicateObject<USkeletalMesh>(Source, Fixture.Package, AssetName), false);
+			Child->RegisterComponent();
+			return Child;
+		};
+		TestFalse(TEXT("No head does not restore the body"), Update());
+		USkeletalMeshComponent* Accessory = Attach(TEXT("SK_Test_C_Prop01"));
+		TestFalse(TEXT("A visible accessory alone is insufficient"), Update());
+		Accessory->SetVisibility(false);
+		USkeletalMeshComponent* Hair = Attach(TEXT("SK_Test_C_Hair01"));
+		Hair->SetVisibility(false);
+		TestFalse(TEXT("Hidden hair does not trigger recovery"), Update());
+		Hair->SetVisibility(true);
+		Owner->SetActorHiddenInGame(true);
+		TestFalse(TEXT("Hidden actor stays hidden"), Update());
+		Owner->SetActorHiddenInGame(false);
+		Body->SetHiddenInGame(true);
+		TestFalse(TEXT("Explicit hidden-in-game flag is respected"), Update());
+		Body->SetHiddenInGame(false);
+		Body->SetDisablePostProcessBlueprint(true);
+		TestFalse(TEXT("Disabled post-processing cannot restore the body"), Update());
+		Body->SetDisablePostProcessBlueprint(false);
+		if (Mode == EMode::FollowToggle)
+		{
+			const FIntProperty* State = FindFProperty<FIntProperty>(Instance->GetClass(), TEXT("BodyState"));
+			if (!TestNotNull(TEXT("Body toggle variable"), State))
+			{
+				return false;
+			}
+			State->SetPropertyValue_InContainer(Instance, 1);
+			TestFalse(TEXT("All toggles off cannot restore the body"), Update());
+			TestFalse(TEXT("Off hides the controlled slot"), Body->IsMaterialSectionShown(0, 0));
+			State->SetPropertyValue_InContainer(Instance, 0);
+		}
+		Body->ShowMaterialSection(0, INDEX_NONE, false, 0);
+		Body->ShowMaterialSection(HiddenSlot, INDEX_NONE, true, 0);
+		TestTrue(TEXT("Visible hair and a requested slot restore the main body"), Update());
+		TestTrue(TEXT("Custom slot is visible"), Body->IsMaterialSectionShown(0, 0));
+		TestFalse(TEXT("Always hide is preserved"), Body->IsMaterialSectionShown(HiddenSlot, 0));
+		TestFalse(TEXT("Hidden child stays hidden"), Accessory->GetVisibleFlag());
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityManySlotsTest,
+	"SP.BlueprintToggleTool.SlotVisibility.ManySlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityManySlotsTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	TArray<FSPSlotVisibilityRule> Rules;
+	Fixture.Mesh->GetMaterials().SetNum(32);
+	for (int32 Index = 0; Index < 32; ++Index)
+	{
+		const FName Name(*FString::Printf(TEXT("Custom_%02d"), Index));
+		Fixture.Mesh->GetMaterials()[Index].MaterialSlotName = Name;
+		Rules.Add({ Name, Index, EMode::AlwaysShow });
+	}
+	return ApplyAndCheck(*this, Fixture.Anim.Get(), Rules, 0) && ApplyAndCheck(*this, Fixture.Anim.Get(), {}, 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

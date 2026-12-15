@@ -16,8 +16,11 @@
 #include "EdGraphSchema_K2_Actions.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "GameFramework/Character.h"
+#include "K2Node_AddPinInterface.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CommutativeAssociativeBinaryOperator.h"
+#include "K2Node_DynamicCast.h"
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_MacroInstance.h"
@@ -43,6 +46,7 @@ namespace SPSlotVisibility
 	static const FString RulePrefix(TEXT("SP Slot Visibility | "));
 	static const FString ShowAllSuffix(TEXT(" (Show all)"));
 	static const FString FormationTag(TEXT("SP Slot Visibility - Formation (SPPresentalRole)"));
+	static const FString BodyTag(TEXT("SP Slot Visibility - Character body"));
 
 	static const TCHAR* ModeLabel(FMode Mode)
 	{
@@ -158,6 +162,7 @@ namespace SPSlotVisibility
 		FSPBlueprintToggleGeneratorResult Result;
 		TArray<UEdGraphNode*> Created;
 		TArray<UEdGraphPin*> Entries;
+		TArray<UEdGraphPin*> VisibleRequests;
 
 		explicit FBuilder(UEdGraph* InGraph) : Graph(InGraph) {}
 
@@ -254,6 +259,21 @@ namespace SPSlotVisibility
 			Wire(Exec, Guard, UEdGraphSchema_K2::PN_Execute);
 			Wire(Pin(Both), Guard, UEdGraphSchema_K2::PN_Condition);
 
+			// Reuse the slot and toggle tests. A missing slot or an all-off selection
+			// must never be a reason to make the whole component visible.
+			if (LOD == 0 && Mode != FMode::AlwaysHide)
+			{
+				UEdGraphPin* Request = Pin(Both);
+				if (Want)
+				{
+					auto* Wanted = Call(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"), 1430, Y + 340);
+					Wire(Request, Wanted, TEXT("A"));
+					Wire(Want, Wanted, TEXT("B"));
+					Request = Pin(Wanted);
+				}
+				VisibleRequests.Add(Request);
+			}
+
 			auto* Check = Call(USkinnedMeshComponent::StaticClass(), TEXT("IsMaterialSectionShown"), 1720, Y);
 			auto* Differs = Call(UKismetMathLibrary::StaticClass(), TEXT("NotEqual_BoolBool"), 2170, Y + 190);
 			auto* Update = Track(SpawnBranch(Graph, FVector2D(2460, Y)));
@@ -274,23 +294,203 @@ namespace SPSlotVisibility
 			SetDesired(Want, Pin(Show, TEXT("bShow")), Mode);
 		}
 
-		// This branch must not depend on BlueprintUpdateAnimation. The presentation
-		// actor disables post-processing after creating its animation instance.
-		void BuildFormation(int32 Y)
+		static UEdGraph* FindStandardMacro(FName Name)
 		{
 			UBlueprint* Macros = LoadObject<UBlueprint>(nullptr, TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
-			UEdGraph* OnceGraph = nullptr;
 			if (Macros)
 			{
 				for (UEdGraph* Macro : Macros->MacroGraphs)
 				{
-					if (Macro && Macro->GetFName() == TEXT("DoOnce"))
+					if (Macro && Macro->GetFName() == Name)
 					{
-						OnceGraph = Macro;
-						break;
+						return Macro;
 					}
 				}
 			}
+			return nullptr;
+		}
+
+		// Stock Blueprint nodes only. The cooked AnimBP must run without the editor plugin.
+		UEdGraphPin* ReadProperty(UEdGraphPin* TargetPin, UClass* Class, FName Name, int32 X, int32 Y)
+		{
+			auto* Get = Track(SpawnVariableGet(Graph, Name, Class, FVector2D(X, Y)));
+			Target(TargetPin, Get);
+			return Pin(Get, Name);
+		}
+
+		UEdGraphPin* TestObject(UEdGraphPin* A, UEdGraphPin* B, int32 X, int32 Y)
+		{
+			auto* Equal = Call(UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"), X, Y);
+			Wire(A, Equal, TEXT("A"));
+			Wire(B, Equal, TEXT("B"));
+			return Pin(Equal);
+		}
+
+		UK2Node_DynamicCast* CastOnSuccess(UEdGraphPin* Exec, UEdGraphPin* Object, UClass* Class, int32 X, int32 Y)
+		{
+			auto* CastNode = Track(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_DynamicCast>(
+				Graph, FVector2D(X, Y), EK2NewNodeFlags::None,
+				[Class](UK2Node_DynamicCast* Node) { Node->TargetType = Class; }));
+			if (CastNode)
+			{
+				CastNode->SetPurity(false);
+				Wire(Exec, CastNode, UEdGraphSchema_K2::PN_Execute);
+				Connect(Object, CastNode->GetCastSourcePin(), Result, TEXT("Visibility cast source"));
+			}
+			return CastNode;
+		}
+
+		UEdGraphPin* Combine(FName Operation, const TArray<UEdGraphPin*>& Inputs, int32 X, int32 Y)
+		{
+			if (Inputs.Num() == 1)
+			{
+				return Inputs[0];
+			}
+			// K2 names variadic inputs with letters and asserts past the pin limit.
+			constexpr int32 Limit = IK2Node_AddPinInterface::GetMaxInputPinsNum();
+			if (Inputs.Num() > Limit)
+			{
+				TArray<UEdGraphPin*> Groups;
+				for (int32 First = 0; First < Inputs.Num(); First += Limit)
+				{
+					const TArray<UEdGraphPin*> Batch(Inputs.GetData() + First, FMath::Min(Limit, Inputs.Num() - First));
+					Groups.Add(Combine(Operation, Batch, X - 380, Y + First * 36));
+				}
+				return Combine(Operation, Groups, X, Y);
+			}
+			auto* Op = Track(SpawnBooleanOperator(Graph, Operation, FVector2D(X, Y), Inputs.Num(), Result));
+			for (int32 I = 0; Op && I < Inputs.Num(); ++I)
+			{
+				Connect(Inputs[I], Op->GetInputPin(I), Result, TEXT("Body visibility condition"));
+			}
+			return Pin(Op);
+		}
+
+		// A character whose slot names are all custom can lose visibility on the
+		// entire main mesh. Never change the actor, a follower, or its attachments.
+		int32 BuildBodyRecovery(int32 Y)
+		{
+			UEdGraph* LoopGraph = FindStandardMacro(TEXT("ForEachLoopWithBreak"));
+			if (!LoopGraph)
+			{
+				Result.Errors.Add(TEXT("The engine ForEachLoopWithBreak macro is required for body visibility."));
+				return Y;
+			}
+			const int32 Start = Created.Num();
+			auto* Body = Pin(Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), -500, Y + 240));
+			auto* Actor = Pin(Call(UAnimInstance::StaticClass(), TEXT("GetOwningActor"), -500, Y + 420));
+			auto* BodyValid = Call(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), -170, Y + 200);
+			auto* ActorValid = Call(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), -170, Y + 420);
+			Wire(Body, BodyValid, TEXT("Object"));
+			Wire(Actor, ActorValid, TEXT("Object"));
+			auto* Valid = Track(SpawnBranch(Graph, FVector2D(330, Y)));
+			Entries.Insert(Pin(Valid, UEdGraphSchema_K2::PN_Execute), 0);
+			Wire(Combine(TEXT("BooleanAND"), { Pin(BodyValid), Pin(ActorValid) }, 90, Y + 230), Valid, UEdGraphSchema_K2::PN_Condition);
+
+			// Use a separate branch so visible characters never scan children or
+			// evaluate the extra slot expressions. Blueprint AND/OR are eager.
+			auto* Visible = Call(USceneComponent::StaticClass(), TEXT("IsVisible"), 330, Y + 210);
+			Target(Body, Visible);
+			auto* Skip = Track(SpawnBranch(Graph, FVector2D(930, Y)));
+			Wire(Pin(Valid, UEdGraphSchema_K2::PN_Then), Skip, UEdGraphSchema_K2::PN_Execute);
+			Wire(Combine(TEXT("BooleanOR"), {
+				Pin(Visible),
+				ReadProperty(Body, USceneComponent::StaticClass(), TEXT("bHiddenInGame"), 330, Y + 430),
+				ReadProperty(Actor, AActor::StaticClass(), TEXT("bHidden"), 330, Y + 570)
+			}, 690, Y + 235), Skip, UEdGraphSchema_K2::PN_Condition);
+
+			auto* Character = CastOnSuccess(Pin(Skip, UEdGraphSchema_K2::PN_Else), Actor, ACharacter::StaticClass(), 1200, Y);
+			if (!Character)
+			{
+				return Y;
+			}
+			auto* MainMesh = ReadProperty(Character->GetCastResultPin(), ACharacter::StaticClass(), TEXT("Mesh"), 1550, Y + 240);
+			auto* Active = Call(USkeletalMeshComponent::StaticClass(), TEXT("GetPostProcessInstance"), 1460, Y + 410);
+			auto* Disabled = Call(USkeletalMeshComponent::StaticClass(), TEXT("GetDisablePostProcessBlueprint"), 1460, Y + 720);
+			auto* Enabled = Call(UKismetMathLibrary::StaticClass(), TEXT("Not_PreBool"), 1950, Y + 740);
+			Target(Body, Active);
+			Target(Body, Disabled);
+			Wire(Pin(Disabled), Enabled, TEXT("A"));
+			auto* Self = Track(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_Self>(Graph, FVector2D(1650, Y + 610), EK2NewNodeFlags::None));
+			auto* CanRecover = Track(SpawnBranch(Graph, FVector2D(2570, Y)));
+			Wire(Character->GetValidCastPin(), CanRecover, UEdGraphSchema_K2::PN_Execute);
+			Wire(Combine(TEXT("BooleanAND"), {
+				TestObject(Body, MainMesh, 1950, Y + 240),
+				TestObject(Pin(Active), Pin(Self, UEdGraphSchema_K2::PN_Self), 1950, Y + 470),
+				Pin(Enabled), Combine(TEXT("BooleanOR"), VisibleRequests, 1940, Y + 900)
+			}, 2260, Y + 250), CanRecover, UEdGraphSchema_K2::PN_Condition);
+
+			// The face may be attached to the hair instead of directly to the body.
+			auto* Children = Call(USceneComponent::StaticClass(), TEXT("GetChildrenComponents"), 2510, Y + 320);
+			Target(Body, Children);
+			SetDefaultValue(Pin(Children, TEXT("bIncludeAllDescendants")), TEXT("true"));
+			auto* Loop = Track(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_MacroInstance>(
+				Graph, FVector2D(2930, Y), EK2NewNodeFlags::None,
+				[LoopGraph](UK2Node_MacroInstance* Node) { Node->SetMacroGraph(LoopGraph); }));
+			if (!Loop)
+			{
+				return Y;
+			}
+			Wire(Pin(Children, TEXT("Children")), Loop, TEXT("Array"));
+			Wire(Pin(CanRecover, UEdGraphSchema_K2::PN_Then), Loop, TEXT("Exec"));
+			auto* Child = CastOnSuccess(Pin(Loop, TEXT("LoopBody")), Pin(Loop, TEXT("Array Element")),
+				USkeletalMeshComponent::StaticClass(), 3280, Y);
+			if (!Child)
+			{
+				return Y;
+			}
+			auto* ChildOwner = Call(UActorComponent::StaticClass(), TEXT("GetOwner"), 3680, Y + 230);
+			auto* ChildVisible = Call(USceneComponent::StaticClass(), TEXT("IsVisible"), 3680, Y + 420);
+			auto* Mesh = Call(USkeletalMeshComponent::StaticClass(), TEXT("GetSkeletalMeshAsset"), 3680, Y + 620);
+			for (auto* Node : { ChildOwner, ChildVisible, Mesh })
+			{
+				Target(Child->GetCastResultPin(), Node);
+			}
+			auto* Name = Call(UKismetSystemLibrary::StaticClass(), TEXT("GetObjectName"), 4110, Y + 610);
+			Wire(Pin(Mesh), Name, TEXT("Object"));
+			auto HasPart = [&](const TCHAR* Token, int32 Offset)
+			{
+				auto* Contains = Call(UKismetStringLibrary::StaticClass(), TEXT("Contains"), 4450, Y + Offset);
+				Wire(Pin(Name), Contains, TEXT("SearchIn"));
+				SetDefaultValue(Pin(Contains, TEXT("Substring")), Token);
+				return Pin(Contains);
+			};
+			auto* HasHead = Track(SpawnBranch(Graph, FVector2D(5360, Y)));
+			Wire(Child->GetValidCastPin(), HasHead, UEdGraphSchema_K2::PN_Execute);
+			Wire(Combine(TEXT("BooleanAND"), {
+				TestObject(Pin(ChildOwner), Actor, 4110, Y + 230), Pin(ChildVisible),
+				Combine(TEXT("BooleanOR"), { HasPart(TEXT("_Face"), 510), HasPart(TEXT("_Hair"), 820) }, 4810, Y + 530)
+			}, 5070, Y + 240), HasHead, UEdGraphSchema_K2::PN_Condition);
+			auto* Show = Call(USceneComponent::StaticClass(), TEXT("SetVisibility"), 5610, Y);
+			Target(Body, Show);
+			SetDefaultValue(Pin(Show, TEXT("bNewVisibility")), TEXT("true"));
+			SetDefaultValue(Pin(Show, TEXT("bPropagateToChildren")), TEXT("false"));
+			Wire(Pin(HasHead, UEdGraphSchema_K2::PN_Then), Show, UEdGraphSchema_K2::PN_Execute);
+			Wire(Pin(Show, UEdGraphSchema_K2::PN_Then), Loop, TEXT("Break"));
+
+			const int32 Height = 1400 + 36 * VisibleRequests.Num();
+			auto* Box = SpawnCommentBox(Graph, BodyTag, FVector2D(-610, Y - 130),
+				FVector2D(6790, Height), FLinearColor(0.04f, 0.16f, 0.22f, 1.0f));
+			if (Box)
+			{
+				for (int32 I = Start; I < Created.Num(); ++I)
+				{
+					Box->AddNodeUnderComment(Created[I]);
+				}
+				Created.Add(Box);
+			}
+			else
+			{
+				Result.Errors.Add(TEXT("Could not create the character visibility comment."));
+			}
+			return Y + Height + 160;
+		}
+
+		// This branch must not depend on BlueprintUpdateAnimation. The presentation
+		// actor disables post-processing after creating its animation instance.
+		void BuildFormation(int32 Y)
+		{
+			UEdGraph* OnceGraph = FindStandardMacro(TEXT("DoOnce"));
 			if (!OnceGraph)
 			{
 				Result.Errors.Add(TEXT("The engine DoOnce macro is required for the formation fix."));
@@ -452,7 +652,8 @@ namespace SPSlotVisibility
 		{
 			FSPSlotVisibilityRule Parsed;
 			if (Node && (Node->NodeComment == NodeTag ||
-				(Node->IsA<UEdGraphNode_Comment>() && (Node->NodeComment == FormationTag || ParseRule(Node->NodeComment, Parsed)))))
+				(Node->IsA<UEdGraphNode_Comment>() && (Node->NodeComment == FormationTag || Node->NodeComment == BodyTag
+					|| ParseRule(Node->NodeComment, Parsed)))))
 			{
 				Old.Add(Node);
 			}
@@ -469,6 +670,10 @@ namespace SPSlotVisibility
 		for (const FPlan& Plan : Plans)
 		{
 			Y = Builder.BuildRule(Plan, FMath::Max(1, Mesh->GetLODNum()), Y);
+		}
+		if (!Builder.VisibleRequests.IsEmpty() && Builder.Result.Errors.IsEmpty())
+		{
+			Y = Builder.BuildBodyRecovery(Y);
 		}
 		// Share one dispatch between initialization and updates. Stage all new
 		// links before removing the old rules so failed wiring preserves them.
