@@ -118,21 +118,23 @@ namespace SPSlotVisibilitySource
 		}
 	}
 
-	bool Resolve(UEdGraph* Graph, int32 MaterialID, TArray<FTerm>& OutTerms, FString& Error)
+	bool Collect(UEdGraph* Graph, const TSet<int32>& MaterialIDs, TMap<int32, TArray<FTerm>>& OutConditions, FString& Error)
 	{
-		OutTerms.Reset();
+		OutConditions.Reset();
 		Error.Reset();
-		if (!Graph || MaterialID < 0)
+		if (!Graph)
 		{
-			Error = TEXT("Follow toggle requires an Event Graph and a valid material ID.");
+			Error = TEXT("Follow toggle requires an Event Graph.");
 			return false;
+		}
+		if (MaterialIDs.IsEmpty())
+		{
+			return true;
 		}
 
 		TSet<FName> Classic;
 		TSet<const UEdGraphNode*> Tree;
 		FindSources(Graph, Classic, Tree);
-		const FString ID = FString::FromInt(MaterialID);
-		TOptional<TArray<FTerm>> Match;
 		for (const UEdGraphNode* Node : Graph->Nodes)
 		{
 			const UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node);
@@ -142,7 +144,9 @@ namespace SPSlotVisibilitySource
 			}
 			const UEdGraphPin* Slot = Call->FindPin(TEXT("MaterialID"));
 			const UEdGraphPin* Show = Call->FindPin(TEXT("bShow"));
-			if (!Slot || !Slot->LinkedTo.IsEmpty() || Slot->DefaultValue != ID || !Show)
+			int32 MaterialID = INDEX_NONE;
+			if (!Slot || !Slot->LinkedTo.IsEmpty() || !Show || !LexTryParseString(MaterialID, *Slot->DefaultValue)
+				|| !MaterialIDs.Contains(MaterialID))
 			{
 				continue;
 			}
@@ -182,19 +186,13 @@ namespace SPSlotVisibilitySource
 			}
 
 			// The initialize and key handlers normally emit identical cases.
-			if (Match.IsSet() && Match.GetValue() != Terms)
+			if (const TArray<FTerm>* Match = OutConditions.Find(MaterialID); Match && *Match != Terms)
 			{
 				Error = FString::Printf(TEXT("Slot %d has conflicting visibility toggles. Assign it to one switch or tree part."), MaterialID);
 				return false;
 			}
-			Match = MoveTemp(Terms);
+			OutConditions.Add(MaterialID, MoveTemp(Terms));
 		}
-		if (!Match.IsSet())
-		{
-			Error = FString::Printf(TEXT("Slot %d has no SP visibility toggle. Generate a visibility switch or compile a toggle tree part first."), MaterialID);
-			return false;
-		}
-		OutTerms = MoveTemp(Match.GetValue());
 		return true;
 	}
 }

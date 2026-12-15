@@ -14,7 +14,7 @@ namespace SPSlotVisibilitySource
 		bool operator==(const FTerm& Other) const { return Variable == Other.Variable && Option == Other.Option; }
 	};
 
-	// Read the existing toggle without changing its pins. All terms must hold.
-	// Success with no terms denotes a tree part attached directly to Generate.
-	bool Resolve(UEdGraph* Graph, int32 MaterialID, TArray<FTerm>& OutTerms, FString& Error);
+	// Scan the graph once. Missing IDs have no source. Empty conditions mean a
+	// part connected directly to Generate. All terms of a condition must hold.
+	bool Collect(UEdGraph* Graph, const TSet<int32>& MaterialIDs, TMap<int32, TArray<FTerm>>& OutConditions, FString& Error);
 }

@@ -41,6 +41,7 @@ namespace SPSlotVisibility
 	// users may put their own nodes inside the generated comment box.
 	static const FString NodeTag(TEXT("SP Slot Visibility (generated)"));
 	static const FString RulePrefix(TEXT("SP Slot Visibility | "));
+	static const FString ShowAllSuffix(TEXT(" (Show all)"));
 	static const FString FormationTag(TEXT("SP Slot Visibility - Formation (SPPresentalRole)"));
 
 	static const TCHAR* ModeLabel(FMode Mode)
@@ -60,9 +61,10 @@ namespace SPSlotVisibility
 		if (Label.RemoveFromStart(RulePrefix) && Label.Split(TEXT(" | "), &ID, &Rest)
 			&& Rest.Split(TEXT(" | "), &Mode, &Name) && LexTryParseString(Rule.MaterialID, *ID) && !Name.IsEmpty())
 		{
+			Rule.bFromShowAll = Mode.RemoveFromEnd(ShowAllSuffix);
 			for (FMode Candidate : { FMode::AlwaysShow, FMode::AlwaysHide, FMode::FollowToggle })
 			{
-				if (Mode == ModeLabel(Candidate))
+				if (Mode == ModeLabel(Candidate) && !(Rule.bFromShowAll && Candidate == FMode::AlwaysHide))
 				{
 					Rule.SlotName = FName(*Name);
 					Rule.Mode = Candidate;
@@ -82,7 +84,16 @@ namespace SPSlotVisibility
 	static bool PlanRules(UEdGraph* Graph, USkeletalMesh* Mesh, const TArray<FSPSlotVisibilityRule>& Rules,
 		TArray<FPlan>& Plans, FString& Error)
 	{
+		TMap<FName, int32> NameCounts;
+		if (Mesh)
+		{
+			for (const FSkeletalMaterial& Slot : Mesh->GetMaterials())
+			{
+				++NameCounts.FindOrAdd(Slot.MaterialSlotName);
+			}
+		}
 		TSet<FName> Seen;
+		TSet<int32> BindingIDs;
 		for (const FSPSlotVisibilityRule& Rule : Rules)
 		{
 			if (Rule.Mode == FMode::Game)
@@ -96,12 +107,7 @@ namespace SPSlotVisibility
 					Rule.MaterialID, *Rule.SlotName.ToString());
 				return false;
 			}
-			int32 Matches = 0;
-			for (const FSkeletalMaterial& Slot : Mesh->GetMaterials())
-			{
-				Matches += Slot.MaterialSlotName == Rule.SlotName ? 1 : 0;
-			}
-			if (Matches != 1 || Seen.Contains(Rule.SlotName))
+			if (NameCounts.FindRef(Rule.SlotName) != 1 || Seen.Contains(Rule.SlotName))
 			{
 				Error = FString::Printf(TEXT("Slot %s must have a unique name and one visibility rule."), *Rule.SlotName.ToString());
 				return false;
@@ -109,9 +115,38 @@ namespace SPSlotVisibility
 			Seen.Add(Rule.SlotName);
 			FPlan& Plan = Plans.AddDefaulted_GetRef();
 			Plan.Rule = Rule;
-			if (Rule.Mode == FMode::FollowToggle && !SPSlotVisibilitySource::Resolve(Graph, Rule.MaterialID, Plan.Conditions, Error))
+			if (Rule.Mode == FMode::AlwaysHide)
 			{
+				Plan.Rule.bFromShowAll = false;
+			}
+			if (Plan.Rule.bFromShowAll || Rule.Mode == FMode::FollowToggle)
+			{
+				BindingIDs.Add(Rule.MaterialID);
+			}
+		}
+
+		TMap<int32, TArray<FTerm>> Conditions;
+		if (!SPSlotVisibilitySource::Collect(Graph, BindingIDs, Conditions, Error))
+		{
+			return false;
+		}
+		for (FPlan& Plan : Plans)
+		{
+			FSPSlotVisibilityRule& Rule = Plan.Rule;
+			TArray<FTerm>* Terms = Conditions.Find(Rule.MaterialID);
+			if (Rule.bFromShowAll)
+			{
+				// Only a conditional visibility source can hide this slot.
+				Rule.Mode = Terms && !Terms->IsEmpty() ? FMode::FollowToggle : FMode::AlwaysShow;
+			}
+			else if (Rule.Mode == FMode::FollowToggle && !Terms)
+			{
+				Error = FString::Printf(TEXT("Slot %d has no SP visibility toggle. Generate a visibility switch or compile a toggle tree part first."), Rule.MaterialID);
 				return false;
+			}
+			if (Terms)
+			{
+				Plan.Conditions = MoveTemp(*Terms);
 			}
 		}
 		return true;
@@ -364,8 +399,8 @@ namespace SPSlotVisibility
 					Pin(Owner), Pin(Slot), Pin(Count), Want, Rule.Mode, LOD, Y + 540 * LOD);
 			}
 
-			const FString Label = FString::Printf(TEXT("%s%d | %s | %s"), *RulePrefix,
-				Rule.MaterialID, ModeLabel(Rule.Mode), *Rule.SlotName.ToString());
+			const FString Label = FString::Printf(TEXT("%s%d | %s%s | %s"), *RulePrefix,
+				Rule.MaterialID, ModeLabel(Rule.Mode), Rule.bFromShowAll ? *ShowAllSuffix : TEXT(""), *Rule.SlotName.ToString());
 			const int32 Height = 540 * LODs + 170 * Plan.Conditions.Num() + 280;
 			UEdGraphNode_Comment* Box = SpawnCommentBox(Graph, Label, FVector2D(-610, Y - 130),
 				FVector2D(3940, Height), FLinearColor(0.035f, 0.19f, 0.19f, 1.0f));
@@ -508,6 +543,33 @@ bool FSPSlotVisibility::Read(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibility
 	return true;
 }
 
+bool FSPSlotVisibility::BuildShowAllRules(UAnimBlueprint* Blueprint, TArray<FSPSlotVisibilityRule>& OutRules, FString& Error)
+{
+	OutRules.Reset();
+	UEdGraph* Graph = Blueprint ? FBlueprintEditorUtils::FindEventGraph(Blueprint) : nullptr;
+	USkeletalMesh* Mesh = PreviewMesh(Blueprint);
+	if (!Graph || !Mesh)
+	{
+		Error = TEXT("Select an Animation Blueprint with an Event Graph and a preview mesh.");
+		return false;
+	}
+	TArray<FSPSlotVisibilityRule> Rules;
+	for (const FSkeletalMaterial& Slot : Mesh->GetMaterials())
+	{
+		Rules.Add({ Slot.MaterialSlotName, Rules.Num(), ESPSlotVisibilityMode::AlwaysShow, true });
+	}
+	TArray<SPSlotVisibility::FPlan> Plans;
+	if (!SPSlotVisibility::PlanRules(Graph, Mesh, Rules, Plans, Error))
+	{
+		return false;
+	}
+	for (const SPSlotVisibility::FPlan& Plan : Plans)
+	{
+		OutRules.Add(Plan.Rule);
+	}
+	return true;
+}
+
 bool FSPSlotVisibility::Apply(UAnimBlueprint* Blueprint, const TArray<FSPSlotVisibilityRule>& Rules, FString& Error)
 {
 	const FScopedTransaction Transaction(NSLOCTEXT("SPSlotVisibility", "Apply", "Update SP slot visibility"));
@@ -550,7 +612,7 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		{
 			Rule.Mode = ESPSlotVisibilityMode::FollowToggle;
 		}
-		bNeedsRefresh |= Rule.Mode == ESPSlotVisibilityMode::FollowToggle;
+		bNeedsRefresh |= Rule.bFromShowAll || Rule.Mode == ESPSlotVisibilityMode::FollowToggle;
 	}
 	if (!bNeedsRefresh)
 	{

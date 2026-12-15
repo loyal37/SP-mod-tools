@@ -29,6 +29,8 @@
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "MaterialDomain.h"
+#include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
@@ -538,6 +540,127 @@ bool FSPSlotVisibilityRuntimeTest::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPSlotVisibilityShowAllTest,
+	"SP.BlueprintToggleTool.SlotVisibility.ShowAll",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPSlotVisibilityShowAllTest::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	UAnimBlueprint* Anim = Fixture.Anim.Get();
+	UBlueprint* Save = FKismetEditorUtilities::CreateBlueprint(USaveGame::StaticClass(), Fixture.Package,
+		TEXT("SG_ShowAll"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!TestNotNull(TEXT("Template AnimBP"), Anim) || !TestNotNull(TEXT("Temporary SaveGame"), Save))
+	{
+		return false;
+	}
+	Fixture.Mesh->GetMaterials().AddDefaulted_GetRef().MaterialSlotName = TEXT("Other");
+	for (FSkeletalMaterial& Slot : Fixture.Mesh->GetMaterials())
+	{
+		Slot.MaterialInterface = UMaterial::GetDefaultMaterial(MD_Surface);
+	}
+	TArray<FSPSlotVisibilityRule> Expected = {
+		{ TEXT("Original"), 0, EMode::AlwaysShow },
+		{ TEXT("Body"), 1, EMode::AlwaysShow },
+		{ TEXT("Dress"), 2, EMode::AlwaysShow },
+		{ TEXT("Other"), 3, EMode::AlwaysShow }
+	};
+	const auto ShowAll = [&](const TArray<FSPSlotVisibilityRule>& Before, int32 OriginalCalls)
+	{
+		FString Error;
+		TArray<FSPSlotVisibilityRule> Preview;
+		if (!FSPSlotVisibility::BuildShowAllRules(Anim, Preview, Error))
+		{
+			AddError(Error);
+			return false;
+		}
+		if (!TestEqual(TEXT("Show all covers every slot"), Preview.Num(), Expected.Num()))
+		{
+			return false;
+		}
+		for (int32 ID = 0; ID < Preview.Num(); ++ID)
+		{
+			TestTrue(TEXT("Shared material slots have independent modes in mesh order"),
+				Preview[ID].MaterialID == ID && Preview[ID].SlotName == Expected[ID].SlotName
+				&& Preview[ID].Mode == Expected[ID].Mode && Preview[ID].bFromShowAll);
+		}
+		// Preview must leave the previous rules in place until the user clicks Apply.
+		return CheckGraph(*this, Anim, Before, OriginalCalls) && ApplyAndCheck(*this, Anim, Preview, OriginalCalls);
+	};
+	if (!ShowAll({}, 0))
+	{
+		return false;
+	}
+
+	FSPBlueprintToggleGeneratorParams Classic;
+	Classic.AnimBlueprintPath = Anim->GetPathName();
+	Classic.SaveGameBlueprintPath = Save->GetPathName();
+	Classic.ToggleVariableName = TEXT("BodyState");
+	Classic.KeyName = TEXT("K");
+	Classic.MaterialIDs = { 1 };
+	Classic.bSaveAssets = false;
+	const FSPBlueprintToggleGeneratorResult Generated = FSPBlueprintToggleGenerator::Generate(Classic);
+	Expected[1].Mode = EMode::FollowToggle;
+	if (!TestTrue(Generated.ToDisplayString(), Generated.bSuccess) || !CheckGraph(*this, Anim, Expected, 4))
+	{
+		return false;
+	}
+
+	FSPNestedToggleGeneratorParams Tree;
+	Tree.AnimBlueprintPath = Classic.AnimBlueprintPath;
+	Tree.SaveGameBlueprintPath = Classic.SaveGameBlueprintPath;
+	Tree.CharacterName = TEXT("TestCharacter");
+	Tree.Graph.Name = TEXT("DressTree");
+	Tree.bSaveAssets = false;
+	FSPNestedToggleSwitch& Switch = Tree.Graph.Switches.AddDefaulted_GetRef();
+	Switch.NodeId = TEXT("Switch");
+	Switch.VariableName = TEXT("DressState");
+	Switch.KeyName = TEXT("J");
+	Tree.Graph.Parts.Add({ TEXT("Switched"), { 2 }, { { TEXT("Switch"), 1 } } });
+	Tree.Graph.Parts.Add({ TEXT("Direct"), { 0 }, {} });
+	const FSPNestedToggleGeneratorResult Compiled = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+	Expected[2].Mode = EMode::FollowToggle;
+	if (!TestTrue(Compiled.ToDisplayString(), Compiled.bSuccess) || !CheckGraph(*this, Anim, Expected, 6))
+	{
+		return false;
+	}
+
+	// Start again with both switches already present and an explicit hide to override.
+	const TArray<FSPSlotVisibilityRule> Hidden = { { TEXT("Body"), 1, EMode::AlwaysHide } };
+	if (!ApplyAndCheck(*this, Anim, Hidden, 6) || !ShowAll(Hidden, 6))
+	{
+		return false;
+	}
+	// Reopen the dialog and change only Body. The other slots stay automatic.
+	TArray<FSPSlotVisibilityRule> Saved;
+	FString Error;
+	if (!FSPSlotVisibility::Read(Anim, Saved, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	Expected[1].Mode = EMode::AlwaysShow;
+	for (FSPSlotVisibilityRule& Rule : Saved)
+	{
+		TestTrue(TEXT("Show all survives a round trip"), Rule.bFromShowAll);
+		if (Rule.MaterialID == 1)
+		{
+			Rule = Expected[1];
+		}
+	}
+	if (!ApplyAndCheck(*this, Anim, Saved, 6))
+	{
+		return false;
+	}
+	Tree.Graph.Parts[0].MaterialIDs = { 3 };
+	const FSPNestedToggleGeneratorResult Moved = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
+	Expected[2].Mode = EMode::AlwaysShow;
+	Expected[3].Mode = EMode::FollowToggle;
+	return TestTrue(Moved.ToDisplayString(), Moved.bSuccess) && CheckGraph(*this, Anim, Expected, 6);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FSPSlotVisibilityTreeBindingTest,
 	"SP.BlueprintToggleTool.SlotVisibility.TreeBinding",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -630,6 +753,10 @@ bool FSPSlotVisibilityTreeBindingTest::RunTest(const FString& Parameters)
 	const FSPNestedToggleGeneratorResult Conflict = FSPBlueprintToggleGenerator::GenerateNestedVisibility(Tree);
 	TestFalse(TEXT("Conflicting slot sources reject automatic binding"), Conflict.bSuccess);
 	TestTrue(TEXT("Conflict identifies the affected slot"), Conflict.ToDisplayString().Contains(TEXT("Slot 4 has conflicting visibility toggles")));
+	TArray<FSPSlotVisibilityRule> Preview;
+	FString Error;
+	TestFalse(TEXT("Show all rejects ambiguous toggle sources"), FSPSlotVisibility::BuildShowAllRules(Anim, Preview, Error));
+	TestTrue(TEXT("A conflict produces no partial selection"), Preview.IsEmpty() && Error.Contains(TEXT("Slot 4 has conflicting visibility toggles")));
 	return CheckGraph(*this, Anim, Rules, 9);
 }
 
@@ -767,12 +894,19 @@ bool FSPSlotVisibilityFollowTest::RunTest(const FString& Parameters)
 	}
 	FString Error;
 	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
-	TArray<SPSlotVisibilitySource::FTerm> Terms;
+	using FTerm = SPSlotVisibilitySource::FTerm;
+	TMap<int32, TArray<FTerm>> Conditions;
+	if (!SPSlotVisibilitySource::Collect(Graph, { 1, 2 }, Conditions, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	const TArray<FTerm> Body = Conditions.FindRef(1);
+	const TArray<FTerm> Dress = Conditions.FindRef(2);
 	TestTrue(TEXT("Classic state zero shows the body"),
-		SPSlotVisibilitySource::Resolve(Graph, 1, Terms, Error) && Terms.Num() == 1 && Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("BodyState"), 0 }));
+		Body.Num() == 1 && Body.Contains(FTerm{ TEXT("BodyState"), 0 }));
 	TestTrue(TEXT("Tree visibility requires both state variables"),
-		SPSlotVisibilitySource::Resolve(Graph, 2, Terms, Error) && Terms.Num() == 2
-		&& Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("OuterState"), 1 }) && Terms.Contains(SPSlotVisibilitySource::FTerm{ TEXT("InnerState"), 0 }));
+		Dress.Num() == 2 && Dress.Contains(FTerm{ TEXT("OuterState"), 1 }) && Dress.Contains(FTerm{ TEXT("InnerState"), 0 }));
 	if (!CheckDressPath(*this, Anim, 0))
 	{
 		return false;

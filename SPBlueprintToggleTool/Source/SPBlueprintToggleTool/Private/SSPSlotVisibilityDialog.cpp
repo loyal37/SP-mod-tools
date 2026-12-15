@@ -32,30 +32,71 @@ namespace SPSlotVisibilityDialog
 		TSharedPtr<STextBlock> Feedback;
 		TArray<TSharedPtr<FString>> Options;
 		TArray<TSharedPtr<STextComboBox>> Boxes;
+		TSet<int32> ShowAllSlots;
 		TArray<FName> Names;
 		TArray<FString> Missing;
 		bool bApplied = false;
 
-		FReply Apply()
+		bool CheckSlots()
 		{
 			if (!Blueprint.IsValid() || !Mesh.IsValid() || FSPSlotVisibility::PreviewMesh(Blueprint.Get()) != Mesh.Get()
 				|| Mesh->GetMaterials().Num() != Names.Num())
 			{
 				Feedback->SetText(LOCTEXT("MeshChanged", "预览网格已变更，请重新打开槽位显隐。"));
+				return false;
+			}
+			for (int32 ID = 0; ID < Names.Num(); ++ID)
+			{
+				if (Mesh->GetMaterials()[ID].MaterialSlotName != Names[ID])
+				{
+					Feedback->SetText(LOCTEXT("SlotsChanged", "槽位已变更，请重新打开槽位显隐。"));
+					return false;
+				}
+			}
+			return true;
+		}
+
+		FReply ShowAll()
+		{
+			if (!CheckSlots())
+			{
+				return FReply::Handled();
+			}
+			TArray<FSPSlotVisibilityRule> Rules;
+			FString Error;
+			if (!FSPSlotVisibility::BuildShowAllRules(Blueprint.Get(), Rules, Error))
+			{
+				Feedback->SetText(FText::FromString(Error));
+				return FReply::Handled();
+			}
+			for (const FSPSlotVisibilityRule& Rule : Rules)
+			{
+				Boxes[Rule.MaterialID]->SetSelectedItem(Options[static_cast<int32>(Rule.Mode)]);
+				// SetSelectedItem can fire OnSelectionChanged, so mark the slot afterwards.
+				ShowAllSlots.Add(Rule.MaterialID);
+			}
+			Feedback->SetText(FText::GetEmpty());
+			return FReply::Handled();
+		}
+
+		FReply Apply()
+		{
+			if (!CheckSlots())
+			{
 				return FReply::Handled();
 			}
 			TArray<FSPSlotVisibilityRule> Rules;
 			for (int32 ID = 0; ID < Boxes.Num(); ++ID)
 			{
 				const int32 Choice = Options.IndexOfByKey(Boxes[ID]->GetSelectedItem());
-				if (Choice == INDEX_NONE || Mesh->GetMaterials()[ID].MaterialSlotName != Names[ID])
+				if (Choice == INDEX_NONE)
 				{
-					Feedback->SetText(LOCTEXT("SlotsChanged", "槽位已变更，请重新打开槽位显隐。"));
+					Feedback->SetText(LOCTEXT("MissingChoice", "请为每个槽位选择控制模式。"));
 					return FReply::Handled();
 				}
 				if (Choice > 0)
 				{
-					Rules.Add(FSPSlotVisibilityRule{ Names[ID], ID, static_cast<ESPSlotVisibilityMode>(Choice) });
+					Rules.Add(FSPSlotVisibilityRule{ Names[ID], ID, static_cast<ESPSlotVisibilityMode>(Choice), ShowAllSlots.Contains(ID) });
 				}
 			}
 			if (!Missing.IsEmpty() && FMessageDialog::Open(EAppMsgType::YesNo, FText::Format(
@@ -129,6 +170,10 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 		}
 		bMoved |= ID != Rule.MaterialID;
 		Selected.Add(ID, Rule.Mode);
+		if (Rule.bFromShowAll)
+		{
+			State->ShowAllSlots.Add(ID);
+		}
 	}
 
 	TSharedRef<SGridPanel> Grid = SNew(SGridPanel).FillColumn(1, 0.4f).FillColumn(2, 0.6f);
@@ -157,6 +202,20 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 				SAssignNew(Box, STextComboBox)
 				.OptionsSource(&State->Options)
 				.InitiallySelectedItem(State->Options[static_cast<int32>(Selected.FindRef(ID))])
+				.ToolTipText_Lambda([WeakState = State.ToWeakPtr(), ID]()
+				{
+					const auto Dialog = WeakState.Pin();
+					return Dialog && Dialog->ShowAllSlots.Contains(ID)
+						? LOCTEXT("AutoMode", "该槽由“全部始终显示”自动管理。更改此选项后，该槽将改用手动设置。")
+						: FText::GetEmpty();
+				})
+				.OnSelectionChanged_Lambda([WeakState = State.ToWeakPtr(), ID](TSharedPtr<FString>, ESelectInfo::Type)
+				{
+					if (const auto Dialog = WeakState.Pin())
+					{
+						Dialog->ShowAllSlots.Remove(ID);
+					}
+				})
 			]
 		];
 		State->Boxes.Add(Box);
@@ -178,7 +237,7 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 
 	TSharedRef<SWindow> Window = SNew(SWindow)
 		.Title(LOCTEXT("Title", "SP Slot Visibility / 槽位显隐"))
-		.ClientSize(FVector2D(840, 580)).MinWidth(620).MinHeight(360)
+		.ClientSize(FVector2D(840, 580)).MinWidth(680).MinHeight(360)
 		.SupportsMinimize(false).SupportsMaximize(true);
 	State->Window = Window;
 	Window->SetContent(
@@ -194,7 +253,7 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 			[
 				SNew(STextBlock).AutoWrapText(true)
-				.Text(LOCTEXT("Hint", "编译切换树时，接到切换选项的“始终显示”槽会自动改为“跟随切换”。普通显隐切换需手动选“跟随切换”。“始终隐藏”仍会覆盖切换。应用后请保存动画蓝图。"))
+				.Text(LOCTEXT("Hint", "“全部始终显示”会让有显隐切换的槽自动跟随切换，其余槽始终显示。之后生成或重编切换时会自动更新。可单独调整各槽，应用后请保存动画蓝图。"))
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
@@ -218,6 +277,7 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 					SNew(SButton).Text(LOCTEXT("Clear", "全部交给游戏 / Reset all"))
 					.OnClicked_Lambda([State]()
 					{
+						State->ShowAllSlots.Reset();
 						for (const TSharedPtr<STextComboBox>& Box : State->Boxes)
 						{
 							Box->SetSelectedItem(State->Options[0]);
@@ -225,6 +285,12 @@ FReply SSPBlueprintToggleToolPanel::OnOpenSlotVisibilityClicked()
 						State->Feedback->SetText(FText::GetEmpty());
 						return FReply::Handled();
 					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
+				[
+					SNew(SButton).Text(LOCTEXT("ShowAll", "全部始终显示 / Show all"))
+					.ToolTipText(LOCTEXT("ShowAllTip", "覆盖当前所有槽位的选择，保留普通显隐开关和切换树的控制。点击“应用并编译”后生效。"))
+					.OnClicked_Lambda([State]() { return State->ShowAll(); })
 				]
 				+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).Padding(0, 0, 8, 0)
 				[

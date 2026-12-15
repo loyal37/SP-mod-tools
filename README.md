@@ -38,7 +38,9 @@ The fix runs once per `SPPresentalRole` animation instance. It waits 0.1 seconds
 | Always hide | Hide a slot whenever it becomes visible. |
 | Follow toggle | Keep the slot in sync with a generated key switch or the full path through a toggle tree. |
 
-Compiling a **Toggle Tree** automatically changes **Always show** to **Follow toggle** for slots connected to a switch option. For example, connect `Body` to Option 2 and select an empty Option 1 as the initial option to start hidden. A saved character state takes precedence over that initial option. For a standalone visibility switch, choose **Follow toggle** manually.
+In **v1.1.5**, click **Show all** to set every slot in one step. Slots with a generated visibility switch or a conditional tree part use **Follow toggle**. All other slots use **Always show**. Review the choices, adjust any exceptions and click **Apply**. The [slot visibility guide](SPBlueprintToggleTool/README.md#slot-visibility) explains how these choices update when you edit a switch.
+
+For a part that starts hidden, connect it to Option 2 in a **Toggle Tree** and select an empty Option 1 as the initial option. A saved character state takes precedence over that initial option.
 
 Compiling the tree also reconnects existing SP panel buttons to their key handlers when the panel row and variable match. If you change the option layout, rescan and regenerate the panel so its labels and ON/OFF direction match the tree.
 
