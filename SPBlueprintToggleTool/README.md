@@ -1,10 +1,11 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.6 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.7 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
 - Generate show/hide Blueprints for one or several material sections.
+- Keep outfit visibility, textures and materials in sync during [supported real-time dialogue](#real-time-dialogue).
 - Keep individual custom slots visible, hidden or synchronized with an existing visibility toggle.
 - Cycle between material groups of different sizes with `5+6;8+10+12`; a semicolon cycle does not add a hide-all state.
 - Generate multi-texture cycle Blueprints for one or several material slots.
@@ -91,6 +92,16 @@ If the head appears without the body, open **Slot Visibility** and click **Apply
 The generated graph can restore the character's main mesh when the game hides the entire component. It requires an active post-process instance, a valid slot that should be shown, and a visible skeletal mesh attached to the body on the same character. The attached mesh asset name must contain `_Face` or `_Hair`. This check includes nested attachments. The graph changes only the main mesh's visibility flag and leaves each slot under its existing rule.
 
 The check skips actors and components marked **Hidden in Game**, disabled post-processing and selections where all managed slots should be hidden. It needs the Animation Blueprint to run. A scene that deliberately hides only the body while keeping the head visible can also meet these conditions. Check character swaps and cutscenes after upgrading.
+
+#### Real-time dialogue
+
+Compile a Toggle Tree with the character's preview mesh assigned. For standalone switches, regenerate their graphs. The tool creates one `BP_SPClock_<AnimBP>` component Blueprint next to the Animation Blueprint. Use **Save All**, then cook and package the clock, updated Animation Blueprint and SaveGame Blueprint.
+
+Keyboard controls work without a panel. If you use the separate SP Panel System plugin, rescan and regenerate the panel with version 1.0.1 or later **after** compiling the switches and before saving. Include the panel widget and interface in the cook and mod.
+
+When the player controls this character, its Animation Blueprint registers for updates from a component on the local player controller. This lets the same instance process the player's choices while its body stops animating. The clock checks `PlotActor` components for the same skeletal mesh about every 80 ms of game time and after selection changes. It applies visibility rules to matching copies, including hidden preloads. Material and texture switches use independent dynamic instances on the dialogue mesh. The original scene animation, physics and actor visibility stay under game control.
+
+Test by changing outfits just before dialogue, checking both near and distant shots, then changing the selection during the scene and returning to the world. A newly spawned actor can appear before the first scan. The source Animation Blueprint must have registered and still exist in the same world. Direct entry into a scene, a different body asset, a paused world or a scene that consumes keyboard input can limit synchronization or panel access. Prerecorded video is outside this feature.
 
 #### Formation preview
 
@@ -250,5 +261,7 @@ An existing material instance with the same name is updated instead of created a
 ## Cooked asset export
 
 Open **Cooked assets** and scan the character folder. The initial cooked source is `Saved/Cooked/Windows/<Project>/Content/ArtRes/CharRes/Hero`. Select the assets and an output directory. Export preserves the relative paths and copies each available `.uasset`, `.uexp`, `.ubulk` and `.uptnl` sidecar.
+
+When you export an Animation Blueprint that references its generated `BP_SPClock_<AnimBP>`, the exporter includes the clock even if you saved your selection before generating it. If the cooked clock is missing, the exporter asks you to cook it and refresh the list.
 
 To launch a packager after copying the files, enter or browse for its executable and select **Export and package**. The executable is initially empty. The editor saves it as `PackagerExecutable` in the `SPBlueprintToggleTool.CookedAssetExporter` section of the per-project editor settings. **Overwrite existing files** and **Open output directory after export** control the copy and folder-opening behavior.

@@ -11,11 +11,16 @@ class UK2Node_CommutativeAssociativeBinaryOperator;
 class UK2Node_ExecutionSequence;
 class UK2Node_IfThenElse;
 class UK2Node_VariableGet;
+class UK2Node_VariableSet;
+class UK2Node_CustomEvent;
 struct FSPBlueprintToggleGeneratorResult;
 
 // Shared K2 node creation, layout and pin wiring for the editor generators.
 namespace SPToggleGenerator
 {
+	UK2Node_CustomEvent* SpawnCustomEvent(UEdGraph* Graph, FName EventName, FVector2D Position);
+	UK2Node_VariableSet* SpawnVariableSet(UEdGraph* Graph, FName VariableName, UClass* SourceClass, FVector2D Position);
+	UEdGraphPin* FindAvailableThenPin(UK2Node_ExecutionSequence* Sequence);
 	bool Connect(UEdGraphPin* A, UEdGraphPin* B, FSPBlueprintToggleGeneratorResult& Result, const FString& Label);
 	void RestorePanelTreeRows(UEdGraph* Graph, const TMap<FName, UEdGraphPin*>& KeyHandlerInputs,
 		const FString& PreviousMetadata, const FString& Metadata, FSPBlueprintToggleGeneratorResult& Result);

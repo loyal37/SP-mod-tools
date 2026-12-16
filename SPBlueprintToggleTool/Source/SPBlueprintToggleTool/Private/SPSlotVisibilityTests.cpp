@@ -5,6 +5,10 @@
 
 #include "SPBlueprintNodeHelpers.h"
 #include "SPBlueprintToggleGenerator.h"
+#include "SPPlotClock.h"
+#include "SPPlotDriver.h"
+#include "Animation/SkeletalMeshActor.h"
+#include "GameFramework/PlayerController.h"
 #include "SPSlotVisibilitySource.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
@@ -83,6 +87,8 @@ namespace SPSlotVisibilityTests
 		int32 BodyWrites = 0;
 		TArray<FName> Queries;
 		TMap<FName, const UK2Node_CallFunction*> Writes;
+		TSet<FName> PlotWrites;
+		TSet<FName> PlotQueries;
 	};
 
 	static FCalls Inspect(FAutomationTestBase& Test, UAnimBlueprint* Anim)
@@ -153,6 +159,16 @@ namespace SPSlotVisibilityTests
 					continue;
 				}
 				const FName Slot(*Name->DefaultValue);
+				const auto* Receiver = Lookup->FindPin(UEdGraphSchema_K2::PN_Self);
+				const auto* Getter = Receiver && Receiver->LinkedTo.Num() == 1
+					? Cast<UK2Node_VariableGet>(Receiver->LinkedTo[0]->GetOwningNode()) : nullptr;
+				if (Getter && Getter->VariableReference.GetMemberName() == SPPlotDriver::Mesh)
+				{
+					auto& Calls = bWrite ? Out.PlotWrites : Out.PlotQueries;
+					Test.TestFalse(TEXT("One plot call of each kind per slot"), Calls.Contains(Slot));
+					Calls.Add(Slot);
+					continue;
+				}
 				if (bWrite)
 				{
 					Test.TestFalse(TEXT("Only one dynamic write per slot on LOD 0"), Out.Writes.Contains(Slot));
@@ -228,7 +244,20 @@ namespace SPSlotVisibilityTests
 		{
 			return Rule.Mode == EMode::AlwaysShow || Rule.Mode == EMode::FollowToggle;
 		}) ? 1 : 0;
-		Test.TestEqual(TEXT("Each component guard checks its active instance"), Calls.InstanceChecks, ExpectedFormation + ExpectedRecovery);
+		const bool bDriver = SPPlotClock::Find(Anim) != nullptr;
+		Test.TestEqual(TEXT("Each component guard checks its active instance"), Calls.InstanceChecks, ExpectedFormation + ExpectedRecovery + int32(bDriver));
+		Test.TestEqual(TEXT("Plot writes have matching queries"), Calls.PlotWrites.Num(), Calls.PlotQueries.Num());
+		for (const FName Slot : Calls.PlotWrites)
+		{
+			Test.TestTrue(TEXT("Plot query matches plot slot"), Calls.PlotQueries.Contains(Slot));
+		}
+		if (bDriver)
+		{
+			for (const FSPSlotVisibilityRule& Rule : Managed)
+			{
+				Test.TestTrue(TEXT("Each explicit rule is projected"), Calls.PlotWrites.Contains(Rule.SlotName));
+			}
+		}
 		Test.TestEqual(TEXT("Each component guard checks post-processing"), Calls.PostProcessQueries, ExpectedFormation + ExpectedRecovery);
 		Test.TestEqual(TEXT("Showable slots share one body recovery"), Calls.BodyWrites, ExpectedRecovery);
 		Test.TestEqual(TEXT("Managed slots share one formation fix"), Calls.PostProcessWrites, ExpectedFormation);
@@ -454,6 +483,107 @@ bool FSPSlotVisibilityFormationRuntimeTest::RunTest(const FString& Parameters)
 		Component->DestroyComponent();
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPPlotDriverDiscovery,
+	"SP.BlueprintToggleTool.Plot.Discovery",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	auto* Anim = Fixture.Anim.Get();
+	auto* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("Stock body"), Cube) || !TestNotNull(TEXT("Animation Blueprint"), Anim)) return false;
+	auto* Mesh = DuplicateObject<USkeletalMesh>(Cube, Fixture.Package, TEXT("SK_PlotBody"));
+	Mesh->GetMaterials()[0].MaterialSlotName = TEXT("Outfit");
+	Anim->TargetSkeleton = Mesh->GetSkeleton();
+	Anim->SetPreviewMesh(Mesh, false);
+	FSPBlueprintToggleGeneratorResult Result;
+	if (!TestTrue(TEXT("Install"), SPPlotDriver::Install(Anim, Result)))
+	{
+		for (const FString& Reason : Result.Errors) AddError(Reason);
+		return false;
+	}
+	// Simulate a game with its own native PlotActor class using a stock actor.
+	// This replacement is restricted to the transient graph created above.
+	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	int32 Replaced = 0;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		auto* Path = Node->FindPin(TEXT("PathString"));
+		if (Path && Path->DefaultValue == TEXT("/Script/SPGameFramework.PlotActor"))
+		{
+			SPToggleGenerator::SetDefaultValue(Path, ASkeletalMeshActor::StaticClass()->GetPathName());
+			++Replaced;
+		}
+	}
+	TestEqual(TEXT("Exactly one plot class lookup"), Replaced, 1);
+	FString Error;
+	if (!FSPSlotVisibility::Apply(Anim, { { TEXT("Outfit"), 0, EMode::AlwaysHide } }, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	FEditorScriptExecutionGuard Guard;
+	auto* PC = World->SpawnActor<APlayerController>();
+	World->AddController(PC);
+	auto* Player = World->SpawnActor<ACharacter>();
+	PC->Possess(Player);
+	Mesh->SetPostProcessAnimBlueprint(Anim->GeneratedClass.Get());
+	auto* Body = Player->GetMesh();
+	Body->SetSkinnedAssetAndUpdate(Mesh, false);
+	auto* Host = Body->GetPostProcessInstance();
+	if (!TestNotNull(TEXT("Data host"), Host)) return false;
+	Host->BlueprintUpdateAnimation(0.01f);
+	auto* Clock = SPPlotClock::Find(Anim);
+	if (!TestNotNull(TEXT("Driver BP"), Clock)) return false;
+	auto* Pulse = PC->GetComponentByClass(Clock->GeneratedClass.Get());
+	if (!TestNotNull(TEXT("Owned by the player controller"), Pulse)) return false;
+
+	// Stop updating the player entirely and remove possession, like a dialogue.
+	PC->UnPossess();
+	Player->SetActorHiddenInGame(true);
+	Mesh->SetPostProcessAnimBlueprint(nullptr);
+	auto* Target = FindFProperty<FObjectPropertyBase>(Host->GetClass(), SPPlotDriver::Target);
+	auto* Dirty = FindFProperty<FBoolProperty>(Host->GetClass(), SPPlotDriver::Dirty);
+	if (!TestNotNull(TEXT("Active target"), Target) || !TestNotNull(TEXT("Invalidation flag"), Dirty)) return false;
+	auto Frame = [&]()
+	{
+		Dirty->SetPropertyValue_InContainer(Host, true);
+		Pulse->TickComponent(0.016f, LEVELTICK_All, &Pulse->PrimaryComponentTick);
+		return Target->GetObjectPropertyValue_InContainer(Host);
+	};
+	auto* Other = World->SpawnActor<ASkeletalMeshActor>()->GetSkeletalMeshComponent();
+	Other->SetSkinnedAssetAndUpdate(Cube, false);
+	auto* Plot = World->SpawnActor<ASkeletalMeshActor>();
+	auto* TargetMesh = Plot->GetSkeletalMeshComponent();
+	TargetMesh->SetSkinnedAssetAndUpdate(Mesh, false);
+	Plot->SetActorHiddenInGame(true);
+	TestNull(TEXT("Hidden preload cannot accept hotkeys"), Frame());
+	TestFalse(TEXT("Already applied before reveal"), TargetMesh->IsMaterialSectionShown(0, 0));
+	TestTrue(TEXT("Another mesh is untouched"), Other->IsMaterialSectionShown(0, 0));
+	Plot->SetActorHiddenInGame(false);
+	TargetMesh->SetLastRenderTime(World->GetTimeSeconds());
+	TargetMesh->ShowAllMaterialSections(0);
+	TestTrue(TEXT("Visible actor owns input"), Frame() == TargetMesh);
+	TestFalse(TEXT("Reapplies after a scene reset"), TargetMesh->IsMaterialSectionShown(0, 0));
+	TestNull(TEXT("Does not install another post-process"), TargetMesh->GetPostProcessInstance());
+	TargetMesh->SetSkinnedAssetAndUpdate(Cube, false);
+	TestNull(TEXT("Switching mesh releases input"), Frame());
+	auto* Next = World->SpawnActor<ASkeletalMeshActor>()->GetSkeletalMeshComponent();
+	Next->SetSkinnedAssetAndUpdate(Mesh, false);
+	Next->SetLastRenderTime(World->GetTimeSeconds());
+	TestTrue(TEXT("Finds a replacement component"), Frame() == Next);
+	TestFalse(TEXT("Replacement receives outfit"), Next->IsMaterialSectionShown(0, 0));
+	Next->DestroyComponent();
+	TestNull(TEXT("Destroyed component is released"), Frame());
+	return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

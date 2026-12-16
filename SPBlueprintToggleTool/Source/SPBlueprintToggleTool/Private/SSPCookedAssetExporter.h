@@ -19,6 +19,7 @@ struct FSPCookedAssetExportItem
 	FString AssetName;
 	FString FolderPath;
 	FString AssetType;
+	FString PlotClockPath;
 	TArray<FString> SourceFiles;
 	TSharedPtr<FAssetThumbnail> Thumbnail;
 	int64 TotalSize = 0;

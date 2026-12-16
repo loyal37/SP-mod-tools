@@ -463,6 +463,27 @@ FReply SSPCookedAssetExporter::OnExportClicked()
 		return FReply::Handled();
 	}
 
+	// Selections saved before the clock was generated cannot contain it.
+	// Include only the dependency referenced by this particular AnimBP.
+	for (const auto& Item : AssetItems)
+	{
+		if (!Item->bSelected || Item->PlotClockPath.IsEmpty()) continue;
+		const auto* Clock = AssetItems.FindByPredicate([&](const auto& Other)
+		{
+			return Other->RelativeAssetPath.Equals(Item->PlotClockPath, ESearchCase::IgnoreCase);
+		});
+		if (!Clock || !(*Clock)->SourceFiles.ContainsByPredicate([](const FString& File)
+			{ return File.EndsWith(TEXT(".uasset")); }))
+		{
+			ShowStatus(FText::Format(LOCTEXT("MissingClock", "Cook {0} with the Animation Blueprint and refresh the list."),
+				FText::FromString(Item->PlotClockPath)), true);
+			return FReply::Handled();
+		}
+		(*Clock)->bSelected = true;
+		SelectedItems.AddUnique(*Clock);
+	}
+	UpdateSelectionSummary();
+
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 	const bool bOverwrite = OverwriteCheckBox.IsValid() && OverwriteCheckBox->IsChecked();
 	int32 CopiedFiles = 0;
@@ -622,6 +643,17 @@ void SSPCookedAssetExporter::ScanSourceDirectory()
 		Item->AssetName = AssetData.AssetName.ToString();
 		Item->FolderPath = FPaths::GetPath(Item->RelativeAssetPath);
 		Item->AssetType = AssetData.AssetClassPath.GetAssetName().ToString();
+		if (Item->AssetType == TEXT("AnimBlueprint"))
+		{
+			const FString ClockPackage = FPackageName::GetLongPackagePath(PackageName) / (TEXT("BP_SPClock_") + Item->AssetName);
+			TArray<FName> Dependencies;
+			AssetRegistryModule.Get().GetDependencies(AssetData.PackageName, Dependencies,
+				UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+			if (Dependencies.Contains(FName(*ClockPackage)))
+			{
+				Item->PlotClockPath = ClockPackage.Mid(GamePathPrefix.Len()) + TEXT(".uasset");
+			}
+		}
 		Item->Thumbnail = MakeShared<FAssetThumbnail>(AssetData, 48, 48, ThumbnailPool);
 
 		const FString CookedUAssetFile = FPaths::Combine(SourceDirectory, Item->RelativeAssetPath);

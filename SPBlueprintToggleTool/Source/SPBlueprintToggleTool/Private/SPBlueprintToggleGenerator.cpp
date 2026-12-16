@@ -3,6 +3,7 @@
 #include "SPBlueprintToggleGenerator.h"
 #include "SPBlueprintNodeHelpers.h"
 #include "SPSlotVisibility.h"
+#include "SPPlotDriver.h"
 
 #include "Algo/Unique.h"
 #include "Animation/AnimBlueprint.h"
@@ -925,7 +926,7 @@ namespace SPToggleGenerator
 			});
 	}
 
-	static UK2Node_CustomEvent* SpawnCustomEvent(UEdGraph* Graph, const FName EventName, const FVector2D Position)
+	UK2Node_CustomEvent* SpawnCustomEvent(UEdGraph* Graph, const FName EventName, const FVector2D Position)
 	{
 		return FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_CustomEvent>(
 			Graph,
@@ -984,7 +985,7 @@ namespace SPToggleGenerator
 			});
 	}
 
-	static UK2Node_VariableSet* SpawnVariableSet(UEdGraph* Graph, const FName VariableName, UClass* SourceClass, const FVector2D Position)
+	UK2Node_VariableSet* SpawnVariableSet(UEdGraph* Graph, const FName VariableName, UClass* SourceClass, const FVector2D Position)
 	{
 		return FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_VariableSet>(
 			Graph,
@@ -1094,7 +1095,7 @@ namespace SPToggleGenerator
 		return Count;
 	}
 
-	static UEdGraphPin* FindAvailableThenPin(UK2Node_ExecutionSequence* Sequence)
+	UEdGraphPin* FindAvailableThenPin(UK2Node_ExecutionSequence* Sequence)
 	{
 		if (!Sequence)
 		{
@@ -1457,7 +1458,8 @@ namespace SPToggleGenerator
 		UEdGraphPin* ValuePin,
 		const FVector2D Base,
 		FSPBlueprintToggleGeneratorResult& Result,
-		TArray<UEdGraphNode*>* OutNodes)
+		TArray<UEdGraphNode*>* OutNodes,
+		TArray<UEdGraphPin*> TargetMIDs = {})
 	{
 		const TArray<int32> MaterialElementIndices = GetMaterialElementIndices(Params);
 		const int32 TextureStateCount = TextureStatesByMaterial.Num() > 0 ? TextureStatesByMaterial[0].Num() : 0;
@@ -1483,21 +1485,18 @@ namespace SPToggleGenerator
 		Connect(ExecIn, GetSchema()->FindExecutionPin(*SwitchNode, EGPD_Input), Result, TEXT("Exec -> Texture Switch on Int"));
 		Connect(ValuePin, FindAnyPin(SwitchNode, TEXT("Selection")), Result, TEXT("Texture state -> Switch Selection"));
 
-		TArray<UK2Node_VariableGet*> GetMIDNodes;
-		for (int32 MaterialIndex = 0; MaterialIndex < MIDVariables.Num(); ++MaterialIndex)
+		if (TargetMIDs.IsEmpty())
 		{
-			UK2Node_VariableGet* GetMID = SpawnVariableGet(
-				Graph,
-				MIDVariables[MaterialIndex],
-				nullptr,
-				Base + FVector2D(1000 + MaterialIndex * 520, TextureStateCount * 360 + 120));
-			if (!GetMID)
+			for (int32 MaterialIndex = 0; MaterialIndex < MIDVariables.Num(); ++MaterialIndex)
 			{
-				return nullptr;
+				auto* GetMID = SpawnVariableGet(Graph, MIDVariables[MaterialIndex], nullptr,
+					Base + FVector2D(1000 + MaterialIndex * 520, TextureStateCount * 360 + 120));
+				if (!GetMID) return nullptr;
+				TargetMIDs.Add(FindAnyPin(GetMID, MIDVariables[MaterialIndex]));
+				AddNodeToList(OutNodes, GetMID);
 			}
-			GetMIDNodes.Add(GetMID);
-			AddNodeToList(OutNodes, GetMID);
 		}
+		if (TargetMIDs.Num() != MIDVariables.Num()) return nullptr;
 
 		UEdGraphPin* LastExecOut = nullptr;
 		for (int32 TextureIndex = 0; TextureIndex < TextureStateCount; ++TextureIndex)
@@ -1541,7 +1540,7 @@ namespace SPToggleGenerator
 					Connect(StateExec, SetTextureExec, Result, FString::Printf(TEXT("Switch %d -> Texture %d"), TextureIndex, TextureIndex));
 				}
 				Connect(
-					FindAnyPin(GetMIDNodes[MaterialIndex], MIDVariables[MaterialIndex]),
+					TargetMIDs[MaterialIndex],
 					FindSelfPin(SetTexture),
 					Result,
 					FString::Printf(TEXT("MID %d -> Texture %d Target"), MaterialIndex, TextureIndex));
@@ -1560,18 +1559,23 @@ namespace SPToggleGenerator
 		UEdGraphPin* ValuePin,
 		const FVector2D Base,
 		FSPBlueprintToggleGeneratorResult& Result,
-		TArray<UEdGraphNode*>* OutNodes)
+		TArray<UEdGraphNode*>* OutNodes,
+		UEdGraphPin* TargetMesh = nullptr)
 	{
 		const TArray<int32> MaterialElementIndices = GetMaterialElementIndices(Params);
 		UK2Node_SwitchInteger* SwitchNode = SpawnSwitchOnInt(Graph, Base, Materials.Num());
-		UK2Node_CallFunction* OwningNode = SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), Base + FVector2D(-120, Materials.Num() * 360 + 120), Result);
-		if (!SwitchNode || !OwningNode || MaterialElementIndices.Num() == 0)
+		if (!TargetMesh)
+		{
+			auto* OwningNode = SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), Base + FVector2D(-120, Materials.Num() * 360 + 120), Result);
+			AddNodeToList(OutNodes, OwningNode);
+			TargetMesh = FindAnyPin(OwningNode, UEdGraphSchema_K2::PN_ReturnValue);
+		}
+		if (!SwitchNode || !TargetMesh || MaterialElementIndices.Num() == 0)
 		{
 			return nullptr;
 		}
 
 		AddNodeToList(OutNodes, SwitchNode);
-		AddNodeToList(OutNodes, OwningNode);
 
 		Connect(ExecIn, GetSchema()->FindExecutionPin(*SwitchNode, EGPD_Input), Result, TEXT("Exec -> Material Switch on Int"));
 		Connect(ValuePin, FindAnyPin(SwitchNode, TEXT("Selection")), Result, TEXT("Material state -> Switch Selection"));
@@ -1618,7 +1622,7 @@ namespace SPToggleGenerator
 					Connect(StateExec, SetMaterialExec, Result, FString::Printf(TEXT("Switch %d -> Material %d"), MaterialStateIndex, MaterialStateIndex));
 				}
 				Connect(
-					FindAnyPin(OwningNode, UEdGraphSchema_K2::PN_ReturnValue),
+					TargetMesh,
 					FindSelfPin(SetMaterial),
 					Result,
 					FString::Printf(TEXT("Owning Component -> Set Material Slot %d"), MaterialElementIndices[MaterialSlotIndex]));
@@ -1627,6 +1631,81 @@ namespace SPToggleGenerator
 		}
 
 		return LastExecOut;
+	}
+
+	// One subscription per toggle, shared by both initialization and input. Read
+	// the saved selection and use the authored sources, never a scene override.
+	static bool BuildClassicPlotEffects(
+		UEdGraph* Graph, const FSPBlueprintToggleGeneratorParams& Params, FName Variable,
+		const TArray<FName>& MIDVariables, const TArray<UMaterialInterface*>& Parents,
+		const TArray<TArray<UTexture*>>& Textures, const TArray<UMaterialInterface*>& Materials,
+		FSPBlueprintToggleGeneratorResult& Result)
+	{
+		const FString Label = TEXT("SP Plot Effects - ") + Variable.ToString();
+		TArray<UEdGraphNode*> Old, Nodes;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (Node && Node->NodeComment == Label) Old.Add(Node);
+		}
+		const int32 Y = FindNextLayoutBaseY(Graph, Old);
+		auto* Exec = SPPlotDriver::Subscribe(Graph, SPPlotDriver::Effects);
+		if (!Exec) return false;
+		auto* MeshNode = SpawnVariableGet(Graph, SPPlotDriver::Mesh, nullptr, FVector2D(-1100, Y + 220));
+		auto* StateNode = SpawnVariableGet(Graph, Variable, nullptr, FVector2D(-1100, Y + 420));
+		auto* Mesh = FindAnyPin(MeshNode, SPPlotDriver::Mesh);
+		auto* State = FindAnyPin(StateNode, Variable);
+		AddNodeToList(&Nodes, MeshNode);
+		AddNodeToList(&Nodes, StateNode);
+		const TArray<int32> IDs = GetMaterialElementIndices(Params);
+		bool bOk = Mesh && State;
+		float X = -700;
+		if (bOk && Params.Mode == ESPBlueprintToggleMode::Texture)
+		{
+			TArray<UEdGraphPin*> MIDs;
+			for (int32 Index = 0; Index < IDs.Num(); ++Index)
+			{
+				auto* Create = SpawnCall(Graph, UPrimitiveComponent::StaticClass(), TEXT("CreateDynamicMaterialInstance"), FVector2D(X, Y), Result);
+				auto* Valid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), FVector2D(X + 380, Y + 190), Result);
+				auto* Guard = SpawnBranch(Graph, FVector2D(X + 640, Y));
+				AddNodeToList(&Nodes, Create);
+				AddNodeToList(&Nodes, Valid);
+				AddNodeToList(&Nodes, Guard);
+				if (!Create || !Valid || !Guard) { bOk = false; break; }
+				SetDefaultValue(FindAnyPin(Create, TEXT("ElementIndex")), FString::FromInt(IDs[Index]));
+				SetDefaultObject(FindAnyPin(Create, TEXT("SourceMaterial")), Parents[Index]);
+				auto* MID = FindAnyPin(Create, UEdGraphSchema_K2::PN_ReturnValue);
+				bOk &= Connect(Exec, GetSchema()->FindExecutionPin(*Create, EGPD_Input), Result, TEXT("Create plot texture instance"));
+				bOk &= Connect(Mesh, FindSelfPin(Create), Result, TEXT("Plot texture target"));
+				bOk &= Connect(MID, FindAnyPin(Valid, TEXT("Object")), Result, TEXT("Validate plot texture instance"));
+				bOk &= Connect(FindAnyPin(Valid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Guard, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot texture instance ready"));
+				bOk &= Connect(GetSchema()->FindExecutionPin(*Create, EGPD_Output), GetSchema()->FindExecutionPin(*Guard, EGPD_Input), Result, TEXT("Check texture target"));
+				Exec = FindAnyPin(Guard, UEdGraphSchema_K2::PN_Then);
+				MIDs.Add(MID);
+				X += 920;
+			}
+			bOk = bOk && AddApplyTextureNodes(Graph, Params, MIDVariables, Textures, Exec, State, FVector2D(X, Y), Result, &Nodes, MoveTemp(MIDs)) != nullptr;
+		}
+		else if (bOk)
+		{
+			bOk = AddApplyMaterialInterfaceNodes(Graph, Params, Materials, Exec, State, FVector2D(X, Y), Result, &Nodes, Mesh) != nullptr;
+		}
+		bOk &= Result.Errors.IsEmpty();
+		for (UEdGraphNode* Node : (bOk ? Old : Nodes))
+		{
+			Node->BreakAllNodeLinks();
+			Graph->RemoveNode(Node);
+		}
+		if (!bOk) return false;
+		for (UEdGraphNode* Node : Nodes)
+		{
+			Node->NodeComment = Label;
+			Node->bCommentBubbleVisible = false;
+		}
+		auto* Box = SpawnCommentBox(Graph, Label, FVector2D(-1200, Y - 240),
+			FVector2D(X + 2400 + IDs.Num() * 520, 880 + GetCycleStateCount(Params) * 360),
+			FLinearColor(0.12f, 0.15f, 0.31f, 1.f));
+		AddNodesToComment(Box, Nodes);
+		return Box != nullptr;
 	}
 
 	static UEdGraphPin* AddApplyToggleNodes(
@@ -1797,6 +1876,54 @@ namespace SPToggleGenerator
 		AddNodesToComment(Comment, CommentNodes);
 	}
 
+	// Use one handler for each shortcut, whether driven by the mesh or the
+	// player controller. Panel clicks still enter directly at the state change.
+	static UEdGraphPin* PlotKeyEntry(UEdGraph* Graph, UEdGraphPin* Update, FVector2D Pos,
+		TArray<UEdGraphNode*>& Nodes, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		auto* Plot = SPPlotDriver::Subscribe(Graph, SPPlotDriver::Input);
+		if (!Plot) return Update;
+		auto* Target = SpawnVariableGet(Graph, SPPlotDriver::Target, nullptr, Pos + FVector2D(0, 250));
+		auto* Valid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), Pos + FVector2D(220, 250), Result);
+		auto* Gate = SpawnBranch(Graph, Pos + FVector2D(480, 0));
+		auto* Merge = SpawnSequence(Graph, Pos + FVector2D(780, 0), 2);
+		Merge->NodeComment = TEXT("SP Plot Key Merge");
+		Merge->bCommentBubbleVisible = false;
+		Nodes.Append({Target, Valid, Gate, Merge});
+		Connect(FindAnyPin(Target, SPPlotDriver::Target), FindAnyPin(Valid, TEXT("Object")), Result, TEXT("Plot active"));
+		Connect(FindAnyPin(Valid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Gate, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot owns input"));
+		Connect(Update, FindAnyPin(Gate, UEdGraphSchema_K2::PN_Execute), Result, TEXT("World input"));
+		Connect(FindAnyPin(Gate, UEdGraphSchema_K2::PN_Else), FindAnyPin(Merge, UEdGraphSchema_K2::PN_Execute), Result, TEXT("World shortcut"));
+		Connect(Plot, FindAnyPin(Merge, UEdGraphSchema_K2::PN_Execute), Result, TEXT("Plot shortcut"));
+		return Merge->GetThenPinGivenIndex(0);
+	}
+
+	static UEdGraphPin* RenderedOrPlot(UEdGraph* Graph, UK2Node_CallFunction* WasRendered, FVector2D Pos,
+		TArray<UEdGraphNode*>& Nodes, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		auto* Recent = FindAnyPin(WasRendered, UEdGraphSchema_K2::PN_ReturnValue);
+		if (!HasVariable(FBlueprintEditorUtils::FindBlueprintForGraph(Graph), SPPlotDriver::Target)) return Recent;
+		auto* Target = SpawnVariableGet(Graph, SPPlotDriver::Target, nullptr, Pos);
+		auto* Valid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), Pos + FVector2D(230, 0), Result);
+		auto* Either = SpawnCall(Graph, UKismetMathLibrary::StaticClass(), TEXT("BooleanOR"), Pos + FVector2D(510, 0), Result);
+		Nodes.Append({Target, Valid, Either});
+		Connect(FindAnyPin(Target, SPPlotDriver::Target), FindAnyPin(Valid, TEXT("Object")), Result, TEXT("Active plot target"));
+		Connect(Recent, FindAnyPin(Either, TEXT("A")), Result, TEXT("Recent world mesh"));
+		Connect(FindAnyPin(Valid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Either, TEXT("B")), Result, TEXT("Active plot mesh"));
+		return FindAnyPin(Either, UEdGraphSchema_K2::PN_ReturnValue);
+	}
+
+	static UEdGraphPin* InvalidatePlot(UEdGraph* Graph, UEdGraphPin* Exec, FVector2D Pos,
+		TArray<UEdGraphNode*>& Nodes, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		if (!HasVariable(FBlueprintEditorUtils::FindBlueprintForGraph(Graph), SPPlotDriver::Dirty)) return Exec;
+		auto* Mark = SpawnVariableSet(Graph, SPPlotDriver::Dirty, nullptr, Pos);
+		Nodes.Add(Mark);
+		SetDefaultValue(FindAnyPin(Mark, SPPlotDriver::Dirty), TEXT("true"));
+		Connect(Exec, FindAnyPin(Mark, UEdGraphSchema_K2::PN_Execute), Result, TEXT("Update registered plot meshes"));
+		return FindAnyPin(Mark, UEdGraphSchema_K2::PN_Then);
+	}
+
 	static void GenerateUpdateGraph(
 		UBlueprint* AnimBlueprint,
 		UClass* SaveClass,
@@ -1893,15 +2020,18 @@ namespace SPToggleGenerator
 			Connect(FindAnyPin(ModifierLeftDown, UEdGraphSchema_K2::PN_ReturnValue), ModifierOrNode->GetInputPin(1), Result, TEXT("Left modifier -> OR B"));
 		}
 		Connect(FindAnyPin(GetOwningForRendered, UEdGraphSchema_K2::PN_ReturnValue), FindSelfPin(WasRendered), Result, TEXT("GetOwningComponent -> WasRecentlyRendered"));
+		TArray<UEdGraphNode*> PlotNodes;
+		EntryExec = PlotKeyEntry(Graph, EntryExec, FVector2D(-2640, BaseY), PlotNodes, Result);
+		auto* CanToggle = RenderedOrPlot(Graph, WasRendered, FVector2D(-760, BaseY + 970), PlotNodes, Result);
 		Connect(FindAnyPin(WasPressed, UEdGraphSchema_K2::PN_ReturnValue), AndNode->GetInputPin(0), Result, TEXT("WasPressed -> AND A"));
 		if (KeySpec.HasModifier())
 		{
 			Connect(FindAnyPin(ModifierOrNode, UEdGraphSchema_K2::PN_ReturnValue), AndNode->GetInputPin(1), Result, TEXT("Modifier OR -> AND B"));
-			Connect(FindAnyPin(WasRendered, UEdGraphSchema_K2::PN_ReturnValue), AndNode->GetInputPin(2), Result, TEXT("WasRendered -> AND C"));
+			Connect(CanToggle, AndNode->GetInputPin(2), Result, TEXT("WasRendered -> AND C"));
 		}
 		else
 		{
-			Connect(FindAnyPin(WasRendered, UEdGraphSchema_K2::PN_ReturnValue), AndNode->GetInputPin(1), Result, TEXT("WasRendered -> AND B"));
+			Connect(CanToggle, AndNode->GetInputPin(1), Result, TEXT("WasRendered -> AND B"));
 		}
 		Connect(EntryExec, GetSchema()->FindExecutionPin(*Branch, EGPD_Input), Result, TEXT("Update entry -> Branch"));
 		Connect(FindAnyPin(AndNode, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Branch, UEdGraphSchema_K2::PN_Condition), Result, TEXT("AND -> Branch condition"));
@@ -1920,6 +2050,7 @@ namespace SPToggleGenerator
 
 		TArray<UEdGraphNode*> MaterialNodes;
 		UEdGraphPin* SaveThen = GetSchema()->FindExecutionPin(*SaveSlot, EGPD_Output);
+		SaveThen = InvalidatePlot(Graph, SaveThen, FVector2D(2820, BaseY - 160), PlotNodes, Result);
 		AddApplyToggleNodes(Graph, Params, MIDVariables, TextureStatesByMaterial, Materials, SaveThen, FindSetOutputPin(SetAnimValue), FVector2D(2900, BaseY), Result, &MaterialNodes);
 
 		const int32 AssetStateCount = GetCycleStateCount(Params);
@@ -1941,6 +2072,7 @@ namespace SPToggleGenerator
 			CommentNodes.Add(ModifierOrNode);
 		}
 		CommentNodes.Add(GetOwningForRendered);
+		CommentNodes.Append(PlotNodes);
 		CommentNodes.Add(WasRendered);
 		CommentNodes.Add(AndNode);
 		CommentNodes.Add(Branch);
@@ -3068,7 +3200,7 @@ namespace SPToggleGenerator
 			{
 				if (!Node || Node->IsA<UEdGraphNode_Comment>()
 					|| (Node->IsA<UK2Node_Event>() && !Node->IsA<UK2Node_CustomEvent>())
-					|| Node->IsA<UK2Node_ExecutionSequence>())
+					|| (Node->IsA<UK2Node_ExecutionSequence>() && Node->NodeComment != TEXT("SP Plot Key Merge")))
 				{
 					continue; // Shared animation entry/dispatch nodes are never generated by a tree.
 				}
@@ -3622,6 +3754,106 @@ namespace SPToggleGenerator
 		return bOk;
 	}
 
+	// SPN_Apply has already evaluated the branch conditions, material options and
+	// texture defaults. Project those resolved values on registration or a change.
+	// A plot mesh may share an asset with the player, but never its mutable MID.
+	static bool BuildPlotEffects(
+		FNestedGenerationContext& Context,
+		const FSPNestedToggleCompiledGraph& Compiled,
+		const FNestedEffectAssets& Assets,
+		UEdGraphPin* PlotExec,
+		UEdGraphPin* PlotMesh,
+		const FVector2D Base,
+		float& OutHeight,
+		FSPBlueprintToggleGeneratorResult& Result)
+	{
+		UEdGraph* Graph = Context.Graph;
+		FNestedExecFlow Flow;
+		Flow.Pending.Add(PlotExec);
+		float Y = Base.Y;
+		OutHeight = 0.0f;
+		for (const int32 MaterialID : Compiled.EffectMaterialIDs)
+		{
+			const FName FinalName = MakeNestedBaseVariable(Compiled.Name, MaterialID);
+			auto* Final = SpawnVariableGet(Graph, FinalName, nullptr, FVector2D(Base.X, Y + 210));
+			auto* Valid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), FVector2D(Base.X + 300, Y + 210), Result);
+			auto* Ready = SpawnBranch(Graph, FVector2D(Base.X + 600, Y));
+			Context.Track({ Final, Valid, Ready });
+			if (!Final || !Valid || !Ready)
+			{
+				return false;
+			}
+			auto* Material = FindAnyPin(Final, FinalName);
+			bool bOk = Connect(Material, FindAnyPin(Valid, TEXT("Object")), Result, TEXT("Plot resolved material"));
+			bOk &= Connect(FindAnyPin(Valid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Ready, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot material is ready"));
+			bOk &= Flow.Enter(Ready, Result, TEXT("Check plot material"));
+			Flow.Pending.Add(FindAnyPin(Ready, UEdGraphSchema_K2::PN_Then));
+			TArray<UEdGraphPin*> Done{ FindAnyPin(Ready, UEdGraphSchema_K2::PN_Else) };
+
+			// Match by MID identity, since the same slot can switch between several
+			// parents. The component creates and installs its own child of that parent.
+			const TArray<FString> Parents = GetNestedTextureParents(Compiled, MaterialID);
+			for (int32 Index = 0; Index < Parents.Num(); ++Index)
+			{
+				const FName MIDName = MakeNestedMIDVariable(Compiled.Name, MaterialID, Index);
+				auto* Cached = SpawnVariableGet(Graph, MIDName, nullptr, FVector2D(Base.X + 750, Y + 320));
+				auto* Match = SpawnCall(Graph, UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"), FVector2D(Base.X + 1000, Y + 180), Result);
+				auto* Active = SpawnBranch(Graph, FVector2D(Base.X + 1290, Y));
+				auto* Create = SpawnCall(Graph, UPrimitiveComponent::StaticClass(), TEXT("CreateDynamicMaterialInstance"), FVector2D(Base.X + 1560, Y), Result);
+				auto* Created = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), FVector2D(Base.X + 2010, Y + 190), Result);
+				auto* CanCopy = SpawnBranch(Graph, FVector2D(Base.X + 2300, Y));
+				auto* Copy = SpawnCall(Graph, UMaterialInstanceDynamic::StaticClass(), TEXT("CopyParameterOverrides"), FVector2D(Base.X + 2570, Y), Result);
+				Context.Track({ Cached, Match, Active, Create, Created, CanCopy, Copy });
+				if (!Cached || !Match || !Active || !Create || !Created || !CanCopy || !Copy)
+				{
+					return false;
+				}
+				auto* MID = FindAnyPin(Cached, MIDName);
+				bOk &= Connect(Material, FindAnyPin(Match, TEXT("A")), Result, TEXT("Plot selected material"));
+				bOk &= Connect(MID, FindAnyPin(Match, TEXT("B")), Result, TEXT("Plot source MID"));
+				bOk &= Connect(FindAnyPin(Match, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Active, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot active texture parent"));
+				bOk &= Flow.Enter(Active, Result, TEXT("Check plot texture parent"));
+				Flow.Pending.Add(FindAnyPin(Active, UEdGraphSchema_K2::PN_Then));
+				SetDefaultValue(FindAnyPin(Create, TEXT("ElementIndex")), FString::FromInt(MaterialID));
+				SetDefaultObject(FindAnyPin(Create, TEXT("SourceMaterial")), Assets.Material(Parents[Index]));
+				bOk &= Connect(PlotMesh, FindSelfPin(Create), Result, TEXT("Create plot MID on target mesh"));
+				bOk &= Flow.Through(Create, Result, TEXT("Create plot MID"));
+				auto* Destination = FindAnyPin(Create, UEdGraphSchema_K2::PN_ReturnValue);
+				bOk &= Connect(Destination, FindAnyPin(Created, TEXT("Object")), Result, TEXT("Check created plot MID"));
+				bOk &= Connect(FindAnyPin(Created, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(CanCopy, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot MID available"));
+				bOk &= Flow.Enter(CanCopy, Result, TEXT("Validate plot MID"));
+				Done.Add(FindAnyPin(CanCopy, UEdGraphSchema_K2::PN_Else));
+				Flow.Pending.Add(FindAnyPin(CanCopy, UEdGraphSchema_K2::PN_Then));
+				bOk &= Connect(Destination, FindSelfPin(Copy), Result, TEXT("Plot MID destination"));
+				bOk &= Connect(MID, FindAnyPin(Copy, TEXT("MaterialInstance")), Result, TEXT("Plot override source"));
+				bOk &= Flow.Through(Copy, Result, TEXT("Copy plot texture overrides"));
+				Done.Append(Flow.Pending);
+				Flow.Pending = { FindAnyPin(Active, UEdGraphSchema_K2::PN_Else) };
+				Y += 420.0f;
+			}
+
+			// No texture parent matched, so the resolved value is a material asset.
+			auto* Set = SpawnCall(Graph, UPrimitiveComponent::StaticClass(), TEXT("SetMaterial"), FVector2D(Base.X + 1290, Y), Result);
+			Context.Track({ Set });
+			if (!Set)
+			{
+				return false;
+			}
+			SetDefaultValue(FindAnyPin(Set, TEXT("ElementIndex")), FString::FromInt(MaterialID));
+			bOk &= Connect(PlotMesh, FindSelfPin(Set), Result, TEXT("Plot material target"));
+			bOk &= Connect(Material, FindAnyPin(Set, TEXT("Material")), Result, TEXT("Plot static material"));
+			bOk &= Flow.Through(Set, Result, TEXT("Set plot material"));
+			if (!bOk)
+			{
+				return false;
+			}
+			Flow.Pending.Append(Done);
+			Y += 450.0f;
+		}
+		OutHeight = Y - Base.Y;
+		return true;
+	}
+
 	// SPN_Apply_<Name>: Material switches, then Texture switches, then visibility: every managed
 	// material ID gets visible = AND(variable == option) over its path.
 	static bool BuildNestedApplyEvent(
@@ -3642,7 +3874,8 @@ namespace SPToggleGenerator
 		Context.Track({ Event, Owning });
 		UEdGraphPin* OwningPin = FindAnyPin(Owning, UEdGraphSchema_K2::PN_ReturnValue);
 		FNestedExecFlow Flow;
-		Flow.Pending.Add(GetSchema()->FindExecutionPin(*Event, EGPD_Output));
+		Flow.Pending.Add(InvalidatePlot(Graph, GetSchema()->FindExecutionPin(*Event, EGPD_Output),
+			Base + FVector2D(350, 0), Context.Nodes, Result));
 		float RowY = Base.Y + 420.0f;
 		for (const int32 MaterialID : Compiled.EffectMaterialIDs)
 		{
@@ -3866,6 +4099,7 @@ namespace SPToggleGenerator
 
 		UEdGraphPin* ControllerPin = FindAnyPin(GetController, UEdGraphSchema_K2::PN_ReturnValue);
 		Connect(ControllerPin, FindSelfPin(WasPressed), Result, TEXT("PlayerController -> WasInputKeyJustPressed"));
+		auto* CanToggle = RenderedOrPlot(Graph, WasRendered, Base + FVector2D(260, 540 + ModifierOffset), Context.Nodes, Result);
 		Connect(FindAnyPin(WasPressed, UEdGraphSchema_K2::PN_ReturnValue), And->GetInputPin(0), Result, TEXT("WasPressed -> AND"));
 		if (KeySpec.HasModifier())
 		{
@@ -3874,11 +4108,11 @@ namespace SPToggleGenerator
 			Connect(FindAnyPin(ModifierRightDown, UEdGraphSchema_K2::PN_ReturnValue), ModifierOr->GetInputPin(0), Result, TEXT("Right modifier -> OR"));
 			Connect(FindAnyPin(ModifierLeftDown, UEdGraphSchema_K2::PN_ReturnValue), ModifierOr->GetInputPin(1), Result, TEXT("Left modifier -> OR"));
 			Connect(FindAnyPin(ModifierOr, UEdGraphSchema_K2::PN_ReturnValue), And->GetInputPin(1), Result, TEXT("Modifier OR -> AND"));
-			Connect(FindAnyPin(WasRendered, UEdGraphSchema_K2::PN_ReturnValue), And->GetInputPin(2), Result, TEXT("WasRendered -> AND"));
+			Connect(CanToggle, And->GetInputPin(2), Result, TEXT("WasRendered -> AND"));
 		}
 		else
 		{
-			Connect(FindAnyPin(WasRendered, UEdGraphSchema_K2::PN_ReturnValue), And->GetInputPin(1), Result, TEXT("WasRendered -> AND"));
+			Connect(CanToggle, And->GetInputPin(1), Result, TEXT("WasRendered -> AND"));
 		}
 		Connect(FindAnyPin(GetOwning, UEdGraphSchema_K2::PN_ReturnValue), FindSelfPin(WasRendered), Result, TEXT("OwningComponent -> WasRecentlyRendered"));
 		for (UEdGraphPin* EntryPin : EntryPins)
@@ -4342,6 +4576,8 @@ FSPBlueprintToggleGeneratorResult FSPBlueprintToggleGenerator::Generate(const FS
 	}
 
 	UEdGraph* LayoutGraph = FBlueprintEditorUtils::FindEventGraph(AnimBlueprint);
+	const bool bPlot = SPPlotDriver::Install(Cast<UAnimBlueprint>(AnimBlueprint), Result);
+	if (!Result.Errors.IsEmpty()) return Result;
 	int32 NextLayoutBaseY = FindNextLayoutBaseY(LayoutGraph);
 
 	if (Params.bGenerateInitializeGraph)
@@ -4364,6 +4600,12 @@ FSPBlueprintToggleGeneratorResult FSPBlueprintToggleGenerator::Generate(const FS
 	if (Params.bGenerateUpdateGraph)
 	{
 		GenerateUpdateGraph(AnimBlueprint, SaveClass, ToggleVariable, SaveVariable, MIDVariables, SlotName, Params, TextureStatesByMaterial, MaterialInterfaces, NextLayoutBaseY, Result);
+	}
+	if (bPlot && Result.Errors.IsEmpty() && (Params.bGenerateInitializeGraph || Params.bGenerateUpdateGraph)
+		&& (Params.Mode == ESPBlueprintToggleMode::Texture || Params.Mode == ESPBlueprintToggleMode::MaterialInterface)
+		&& !BuildClassicPlotEffects(LayoutGraph, Params, ToggleVariable, MIDVariables, TextureSourceMaterials, TextureStatesByMaterial, MaterialInterfaces, Result))
+	{
+		Result.Errors.Add(TEXT("Could not generate material or texture updates for plot meshes."));
 	}
 
 	FString VisibilityError;
@@ -4391,6 +4633,7 @@ FSPBlueprintToggleGeneratorResult FSPBlueprintToggleGenerator::Generate(const FS
 		TArray<UPackage*> Packages;
 		Packages.AddUnique(AnimBlueprint->GetOutermost());
 		Packages.AddUnique(SaveBlueprint->GetOutermost());
+		SPPlotDriver::AddSavePackage(AnimBlueprint, Packages);
 
 		TArray<UPackage*> FailedPackages;
 		FEditorFileUtils::PromptForCheckoutAndSave(Packages, false, false, &FailedPackages, true, false);
@@ -4556,6 +4799,8 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 	// The tree is one managed region: replace it as a whole, never append.
 	const FString PreviousMetadata = RemoveManagedCommentGroups(Context.Graph, MakeNestedToggleMetadataPrefix(Compiled.Name));
 	RemoveCustomEventNodes(Context.Graph, Context.ApplyEvent);
+	const bool bPlot = SPPlotDriver::Install(Cast<UAnimBlueprint>(AnimBlueprint), Inner);
+	if (!Inner.Errors.IsEmpty()) return Finish();
 	// Slot variables of slots this tree no longer switches.
 	{
 		TArray<FName> Stale;
@@ -4593,6 +4838,20 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 		return Finish();
 	}
 	// The Apply custom event must exist on the skeleton class before it can be called.
+	if (bPlot && !Compiled.EffectMaterialIDs.IsEmpty())
+	{
+		auto* PlotEntry = SPPlotDriver::Subscribe(Context.Graph, SPPlotDriver::Effects);
+		const FVector2D Pos(LeftX, ApplyY + ApplyHeight + 220);
+		auto* GetMesh = SpawnVariableGet(Context.Graph, SPPlotDriver::Mesh, nullptr, Pos);
+		Context.Track({GetMesh});
+		float PlotHeight = 0;
+		if (!PlotEntry || !BuildPlotEffects(Context, Compiled, EffectAssets, PlotEntry,
+			FindAnyPin(GetMesh, SPPlotDriver::Mesh), Pos + FVector2D(290, 0), PlotHeight, Inner))
+		{
+			Inner.Errors.Add(TEXT("Could not build plot material synchronization."));
+			return Finish();
+		}
+	}
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(AnimBlueprint);
 
 	UEdGraphPin* InitEntry = GetEventExecutionEntry(Context.Graph, TEXT("BlueprintInitializeAnimation"), FVector2D(LeftX - 400.0f, InitY), Inner);
@@ -4628,7 +4887,9 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 		{
 			return Finish();
 		}
-		TArray<UEdGraphPin*> UpdateContinuePins = { UpdateEntry };
+		TArray<UEdGraphPin*> UpdateContinuePins = {
+			PlotKeyEntry(Context.Graph, UpdateEntry, FVector2D(LeftX - 1300, UpdateY), Context.Nodes, Inner)
+		};
 		int32 HandlerIndex = 0;
 		for (const FSPNestedToggleStateVariable& Variable : Compiled.Variables)
 		{
@@ -4699,6 +4960,7 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 		TArray<UPackage*> Packages;
 		Packages.AddUnique(AnimBlueprint->GetOutermost());
 		Packages.AddUnique(SaveBlueprint->GetOutermost());
+		SPPlotDriver::AddSavePackage(AnimBlueprint, Packages);
 		TArray<UPackage*> FailedPackages;
 		FEditorFileUtils::PromptForCheckoutAndSave(Packages, false, false, &FailedPackages, true, false);
 		if (FailedPackages.Num() > 0)

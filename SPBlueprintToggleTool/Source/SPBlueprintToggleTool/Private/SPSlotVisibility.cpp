@@ -3,6 +3,7 @@
 #include "SPBlueprintNodeHelpers.h"
 #include "SPBlueprintToggleGenerator.h"
 #include "SPSlotVisibilitySource.h"
+#include "SPPlotDriver.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/Skeleton.h"
@@ -43,6 +44,7 @@ namespace SPSlotVisibility
 	// NodeComment survives reload and undo. Never infer ownership from position:
 	// users may put their own nodes inside the generated comment box.
 	static const FString NodeTag(TEXT("SP Slot Visibility (generated)"));
+	static const FString PlotTag(TEXT("SP Slot Visibility - Plot target"));
 	static const FString RulePrefix(TEXT("SP Slot Visibility | "));
 	static const FString ShowAllSuffix(TEXT(" (Show all)"));
 	static const FString FormationTag(TEXT("SP Slot Visibility - Formation (SPPresentalRole)"));
@@ -569,21 +571,23 @@ namespace SPSlotVisibility
 			}
 		}
 
-		int32 BuildRule(const FPlan& Plan, int32 LODs, int32 Y)
+		int32 BuildRule(const FPlan& Plan, int32 LODs, int32 Y, bool bPlot = false)
 		{
 			const int32 Start = Created.Num();
 			const FSPSlotVisibilityRule& Rule = Plan.Rule;
-			auto* Owner = Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), -510, Y + 200);
+			UEdGraphPin* Owner = bPlot
+				? Pin(Track(SpawnVariableGet(Graph, SPPlotDriver::Mesh, nullptr, FVector2D(-510, Y + 200))), SPPlotDriver::Mesh)
+				: Pin(Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), -510, Y + 200));
 			auto* IsValid = Call(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), -180, Y + 100);
-			Wire(Pin(Owner), IsValid, TEXT("Object"));
+			Wire(Owner, IsValid, TEXT("Object"));
 			auto* Guard = Track(SpawnBranch(Graph, FVector2D(120, Y)));
 			Wire(Pin(IsValid), Guard, UEdGraphSchema_K2::PN_Condition);
 			Entries.Add(Pin(Guard, UEdGraphSchema_K2::PN_Execute));
 
 			auto* Slot = Call(UPrimitiveComponent::StaticClass(), TEXT("GetMaterialIndex"), 310, Y + 235);
 			auto* Count = Call(USkinnedMeshComponent::StaticClass(), TEXT("GetNumLODs"), 310, Y + 420);
-			Target(Pin(Owner), Slot);
-			Target(Pin(Owner), Count);
+			Target(Owner, Slot);
+			Target(Owner, Count);
 			SetDefaultValue(Pin(Slot, TEXT("MaterialSlotName")), Rule.SlotName.ToString());
 			UEdGraphPin* Valid = Pin(Guard, UEdGraphSchema_K2::PN_Then);
 			UK2Node_ExecutionSequence* Sequence = nullptr;
@@ -596,13 +600,13 @@ namespace SPSlotVisibility
 			for (int32 LOD = 0; LOD < LODs; ++LOD)
 			{
 				BuildLOD(Sequence ? Sequence->GetThenPinGivenIndex(LOD) : Valid,
-					Pin(Owner), Pin(Slot), Pin(Count), Want, Rule.Mode, LOD, Y + 540 * LOD);
+					Owner, Pin(Slot), Pin(Count), Want, Rule.Mode, LOD, Y + 540 * LOD);
 			}
 
 			const FString Label = FString::Printf(TEXT("%s%d | %s%s | %s"), *RulePrefix,
 				Rule.MaterialID, ModeLabel(Rule.Mode), Rule.bFromShowAll ? *ShowAllSuffix : TEXT(""), *Rule.SlotName.ToString());
 			const int32 Height = 540 * LODs + 170 * Plan.Conditions.Num() + 280;
-			UEdGraphNode_Comment* Box = SpawnCommentBox(Graph, Label, FVector2D(-610, Y - 130),
+			UEdGraphNode_Comment* Box = SpawnCommentBox(Graph, bPlot ? PlotTag : Label, FVector2D(-610, Y - 130),
 				FVector2D(3940, Height), FLinearColor(0.035f, 0.19f, 0.19f, 1.0f));
 			if (Box)
 			{
@@ -652,13 +656,34 @@ namespace SPSlotVisibility
 		{
 			FSPSlotVisibilityRule Parsed;
 			if (Node && (Node->NodeComment == NodeTag ||
-				(Node->IsA<UEdGraphNode_Comment>() && (Node->NodeComment == FormationTag || Node->NodeComment == BodyTag
+				(Node->IsA<UEdGraphNode_Comment>() && (Node->NodeComment == FormationTag || Node->NodeComment == BodyTag || Node->NodeComment == PlotTag
 					|| ParseRule(Node->NodeComment, Parsed)))))
 			{
 				Old.Add(Node);
 			}
 		}
-		if (Old.IsEmpty() && Plans.IsEmpty())
+		// The player graph also applies switches without an explicit slot rule.
+		// Mirror those conditions on a plot mesh, never its blanket hidden flags.
+		TArray<FPlan> PlotPlans;
+		UEdGraphPin* PlotExec = Mesh ? SPPlotDriver::Subscribe(Graph, SPPlotDriver::Slots) : nullptr;
+		if (PlotExec)
+		{
+			PlotPlans = Plans;
+			TSet<int32> Others;
+			for (int32 Index = 0; Index < Mesh->GetMaterials().Num(); ++Index) Others.Add(Index);
+			for (const FPlan& Plan : Plans) Others.Remove(Plan.Rule.MaterialID);
+			TMap<int32, TArray<FTerm>> Extra;
+			if (!SPSlotVisibilitySource::Collect(Graph, Others, Extra, Error)) return false;
+			for (const auto& Pair : Extra)
+			{
+				const FName Name = Mesh->GetMaterials()[Pair.Key].MaterialSlotName;
+				if (Name.IsNone()) continue;
+				FPlan& Plan = PlotPlans.AddDefaulted_GetRef();
+				Plan.Rule = { Name, Pair.Key, Pair.Value.IsEmpty() ? FMode::AlwaysShow : FMode::FollowToggle };
+				Plan.Conditions = Pair.Value;
+			}
+		}
+		if (Old.IsEmpty() && Plans.IsEmpty() && PlotPlans.IsEmpty())
 		{
 			return true;
 		}
@@ -701,6 +726,21 @@ namespace SPSlotVisibility
 		if (!Plans.IsEmpty() && Builder.Result.Errors.IsEmpty())
 		{
 			Builder.BuildFormation(Y);
+			Y += 2800;
+		}
+		if (!PlotPlans.IsEmpty() && Builder.Result.Errors.IsEmpty())
+		{
+			Builder.Entries.Reset();
+			auto* Dispatch = Builder.Track(SpawnSequence(Graph, FVector2D(-900, Y), FMath::Max(2, PlotPlans.Num())));
+			Builder.Wire(PlotExec, Dispatch, UEdGraphSchema_K2::PN_Execute);
+			for (const FPlan& Plan : PlotPlans)
+			{
+				Y = Builder.BuildRule(Plan, FMath::Max(1, Mesh->GetLODNum()), Y, true);
+			}
+			for (int32 I = 0; Dispatch && I < Builder.Entries.Num(); ++I)
+			{
+				Connect(Dispatch->GetThenPinGivenIndex(I), Builder.Entries[I], Builder.Result, TEXT("Apply plot slot"));
+			}
 		}
 		if (!Builder.Result.Errors.IsEmpty())
 		{
@@ -819,7 +859,7 @@ bool FSPSlotVisibility::RefreshBindings(UAnimBlueprint* Blueprint, FString& Erro
 		}
 		bNeedsRefresh |= Rule.bFromShowAll || Rule.Mode == ESPSlotVisibilityMode::FollowToggle;
 	}
-	if (!bNeedsRefresh)
+	if (!bNeedsRefresh && FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, SPPlotDriver::Mesh) == INDEX_NONE)
 	{
 		return true;
 	}
