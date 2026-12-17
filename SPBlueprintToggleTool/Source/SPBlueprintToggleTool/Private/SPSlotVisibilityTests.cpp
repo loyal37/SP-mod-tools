@@ -21,6 +21,7 @@
 #include "Engine/LatentActionManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Factories/AnimBlueprintFactory.h"
 #include "GameFramework/Actor.h"
@@ -288,6 +289,25 @@ namespace SPSlotVisibilityTests
 		FKismetEditorUtilities::CompileBlueprint(Anim);
 		return CheckGraph(Test, Anim, Rules, ExpectedOriginalCalls);
 	}
+
+	// A real material override makes effect dispatch observable separately from the slot pass.
+	static bool AddMaterialProbe(FAutomationTestBase& Test, UEdGraph* Graph)
+	{
+		FSPBlueprintToggleGeneratorResult Result;
+		auto* Effects = SPPlotDriver::Subscribe(Graph, SPPlotDriver::Effects);
+		auto* Receiver = SPToggleGenerator::SpawnVariableGet(Graph, SPPlotDriver::Mesh, nullptr, FVector2D(7600, 240));
+		auto* SetMaterial = SPToggleGenerator::SpawnCall(Graph, UPrimitiveComponent::StaticClass(), TEXT("SetMaterial"), FVector2D(8000, 0), Result);
+		if (!Test.TestNotNull(TEXT("Effects entry"), Effects) || !Test.TestNotNull(TEXT("Receiver"), Receiver)
+			|| !Test.TestNotNull(TEXT("Material setter"), SetMaterial)) return false;
+		GetDefault<UEdGraphSchema_K2>()->TrySetDefaultObject(*SetMaterial->FindPin(TEXT("Material")), UMaterial::GetDefaultMaterial(MD_Surface));
+		if (!SPToggleGenerator::Connect(Effects, SetMaterial->FindPin(UEdGraphSchema_K2::PN_Execute), Result, TEXT("Project material"))
+			|| !SPToggleGenerator::Connect(Receiver->FindPin(SPPlotDriver::Mesh), SPToggleGenerator::FindSelfPin(SetMaterial), Result, TEXT("Material receiver")))
+		{
+			for (const FString& Reason : Result.Errors) Test.AddError(Reason);
+			return false;
+		}
+		return true;
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -507,10 +527,14 @@ bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
 		for (const FString& Reason : Result.Errors) AddError(Reason);
 		return false;
 	}
-	// Simulate a game with its own native PlotActor class using a stock actor.
+	// Dialogue actors and scene NPCs are siblings. Neither class should match the player.
 	// This replacement is restricted to the transient graph created above.
 	UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	const int32 NodeCount = Graph->Nodes.Num();
+	if (!TestTrue(TEXT("Reinstall"), SPPlotDriver::Install(Anim, Result))) return false;
+	TestEqual(TEXT("Repeated generation preserves both scans"), Graph->Nodes.Num(), NodeCount);
 	int32 Replaced = 0;
+	int32 ReplacedNPC = 0;
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		auto* Path = Node->FindPin(TEXT("PathString"));
@@ -519,8 +543,16 @@ bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
 			SPToggleGenerator::SetDefaultValue(Path, ASkeletalMeshActor::StaticClass()->GetPathName());
 			++Replaced;
 		}
+		else if (Path && Path->DefaultValue == TEXT("/Script/SPGameFramework.SceneNPCActor"))
+		{
+			SPToggleGenerator::SetDefaultValue(Path, AStaticMeshActor::StaticClass()->GetPathName());
+			++ReplacedNPC;
+		}
 	}
 	TestEqual(TEXT("Exactly one plot class lookup"), Replaced, 1);
+	TestEqual(TEXT("Exactly one scene NPC class lookup"), ReplacedNPC, 1);
+
+	if (!AddMaterialProbe(*this, Graph)) return false;
 	FString Error;
 	if (!FSPSlotVisibility::Apply(Anim, { { TEXT("Outfit"), 0, EMode::AlwaysHide } }, Error))
 	{
@@ -552,13 +584,55 @@ bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
 	Mesh->SetPostProcessAnimBlueprint(nullptr);
 	auto* Target = FindFProperty<FObjectPropertyBase>(Host->GetClass(), SPPlotDriver::Target);
 	auto* Dirty = FindFProperty<FBoolProperty>(Host->GetClass(), SPPlotDriver::Dirty);
-	if (!TestNotNull(TEXT("Active target"), Target) || !TestNotNull(TEXT("Invalidation flag"), Dirty)) return false;
-	auto Frame = [&]()
+	auto* NextScan = FindFProperty<FDoubleProperty>(Host->GetClass(), TEXT("SP_PlotNextScan"));
+	if (!TestNotNull(TEXT("Active target"), Target) || !TestNotNull(TEXT("Invalidation flag"), Dirty)
+		|| !TestNotNull(TEXT("Scan deadline"), NextScan)) return false;
+	auto Frame = [&](bool bChanged = true)
 	{
-		Dirty->SetPropertyValue_InContainer(Host, true);
+		NextScan->SetPropertyValue_InContainer(Host, 0.0);
+		Dirty->SetPropertyValue_InContainer(Host, bChanged);
 		Pulse->TickComponent(0.016f, LEVELTICK_All, &Pulse->PrimaryComponentTick);
 		return Target->GetObjectPropertyValue_InContainer(Host);
 	};
+
+	auto* NPC = World->SpawnActor<AStaticMeshActor>();
+	if (!TestNotNull(TEXT("Scene NPC"), NPC)) return false;
+	auto AddNPCMesh = [&](USkeletalMesh* Asset)
+	{
+		auto* Component = NewObject<USkeletalMeshComponent>(NPC);
+		Component->SetDisablePostProcessBlueprint(true);
+		Component->RegisterComponent();
+		Component->SetSkinnedAssetAndUpdate(Asset, false);
+		Component->SetLastRenderTime(World->GetTimeSeconds());
+		return Component;
+	};
+	auto* NPCBody = AddNPCMesh(Mesh);
+	auto* NPCOther = AddNPCMesh(Cube);
+	TestNull(TEXT("Visible NPC never claims input"), Frame(false));
+	TestFalse(TEXT("Visible NPC receives initial outfit"), NPCBody->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Visible NPC receives initial effects"), NPCBody->GetNumOverrideMaterials(), 1);
+	NPCBody->EmptyOverrideMaterials();
+	NPCBody->ShowAllMaterialSections(0);
+	Frame(false);
+	TestFalse(TEXT("Periodic scan corrects reset NPC slots"), NPCBody->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Stable scan skips material reassignment"), NPCBody->GetNumOverrideMaterials(), 0);
+	TestNull(TEXT("Option change keeps NPC passive"), Frame());
+	TestEqual(TEXT("Option change updates NPC materials"), NPCBody->GetNumOverrideMaterials(), 1);
+	NPC->SetActorHiddenInGame(true);
+	NPCBody->EmptyOverrideMaterials();
+	NPCBody->ShowAllMaterialSections(0);
+	Frame();
+	TestTrue(TEXT("Hidden NPC slots are left alone"), NPCBody->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Hidden NPC skips materials"), NPCBody->GetNumOverrideMaterials(), 0);
+	NPC->SetActorHiddenInGame(false);
+	NPCBody->SetLastRenderTime(World->GetTimeSeconds());
+	TestNull(TEXT("Revealed NPC remains passive"), Frame(false));
+	TestEqual(TEXT("Revealed NPC catches up without a new change"), NPCBody->GetNumOverrideMaterials(), 1);
+	TestTrue(TEXT("NPC post-processing remains disabled"), NPCBody->GetDisablePostProcessBlueprint());
+	TestNull(TEXT("No NPC animation host is installed"), NPCBody->GetPostProcessInstance());
+	TestTrue(TEXT("Unrelated NPC mesh keeps its slots"), NPCOther->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Unrelated NPC mesh keeps its materials"), NPCOther->GetNumOverrideMaterials(), 0);
+
 	auto* Other = World->SpawnActor<ASkeletalMeshActor>()->GetSkeletalMeshComponent();
 	Other->SetSkinnedAssetAndUpdate(Cube, false);
 	auto* Plot = World->SpawnActor<ASkeletalMeshActor>();
@@ -571,7 +645,9 @@ bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
 	Plot->SetActorHiddenInGame(false);
 	TargetMesh->SetLastRenderTime(World->GetTimeSeconds());
 	TargetMesh->ShowAllMaterialSections(0);
-	TestTrue(TEXT("Visible actor owns input"), Frame() == TargetMesh);
+	NPCBody->ShowAllMaterialSections(0);
+	TestTrue(TEXT("Dialogue owns input even alongside a visible NPC"), Frame() == TargetMesh);
+	TestFalse(TEXT("NPC still receives the dialogue outfit"), NPCBody->IsMaterialSectionShown(0, 0));
 	TestFalse(TEXT("Reapplies after a scene reset"), TargetMesh->IsMaterialSectionShown(0, 0));
 	TestNull(TEXT("Does not install another post-process"), TargetMesh->GetPostProcessInstance());
 	TargetMesh->SetSkinnedAssetAndUpdate(Cube, false);

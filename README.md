@@ -17,6 +17,10 @@ The plugin descriptor should be at `<Project>/Plugins/SP mod tools/SPBlueprintTo
 
 ## Upgrade an existing character
 
+### Sync the player and scene NPCs
+
+With the 1.1.8 plugin, compile the character's **Toggle Tree** or regenerate its standalone switches, then save and recook the Animation Blueprint. Visible [scene NPCs](SPBlueprintToggleTool/README.md#scene-npcs) with the same body mesh follow the player's outfit and material choices. Keep the existing clock and SaveGame Blueprints in the mod. An unchanged 1.1.7 panel can stay in place.
+
 ### Keep outfits in sync during dialogue
 
 Version **1.1.7** adds [outfit controls for real-time dialogue](SPBlueprintToggleTool/README.md#real-time-dialogue). Existing mods need to be regenerated and cooked once to pick up the new logic.

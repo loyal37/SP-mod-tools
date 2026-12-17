@@ -1,11 +1,11 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.7 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.8 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
 - Generate show/hide Blueprints for one or several material sections.
-- Keep outfit visibility, textures and materials in sync during [supported real-time dialogue](#real-time-dialogue).
+- Keep outfit visibility, textures and materials in sync on [scene NPCs](#scene-npcs) and during [supported real-time dialogue](#real-time-dialogue).
 - Keep individual custom slots visible, hidden or synchronized with an existing visibility toggle.
 - Cycle between material groups of different sizes with `5+6;8+10+12`; a semicolon cycle does not add a hide-all state.
 - Generate multi-texture cycle Blueprints for one or several material slots.
@@ -92,6 +92,14 @@ If the head appears without the body, open **Slot Visibility** and click **Apply
 The generated graph can restore the character's main mesh when the game hides the entire component. It requires an active post-process instance, a valid slot that should be shown, and a visible skeletal mesh attached to the body on the same character. The attached mesh asset name must contain `_Face` or `_Hair`. This check includes nested attachments. The graph changes only the main mesh's visibility flag and leaves each slot under its existing rule.
 
 The check skips actors and components marked **Hidden in Game**, disabled post-processing and selections where all managed slots should be hidden. It needs the Animation Blueprint to run. A scene that deliberately hides only the body while keeping the head visible can also meet these conditions. Check character swaps and cutscenes after upgrading.
+
+#### Scene NPCs
+
+Visible scene NPCs (`SceneNPCActor`) that use the player's exact body mesh follow the player's outfit. They receive slot visibility, material choices and texture overrides. The player keeps control of hotkeys, the panel and saved options. NPCs keep their own animation and post-processing settings.
+
+To upgrade a 1.1.7 graph, compile its **Toggle Tree** or regenerate its standalone switches once. Save and recook the updated Animation Blueprint. Keep the existing clock and SaveGame assets in the mod. Existing panel bindings stay connected if the switches and their options are unchanged.
+
+To test, bring the player and a matching NPC into view. Change a part and a material, turn away, then face the NPC again. The clock refreshes visibility about every 80 ms of game time. It applies materials when the NPC first appears, returns to view or the selection changes. The source character must have registered its clock in the current world.
 
 #### Real-time dialogue
 

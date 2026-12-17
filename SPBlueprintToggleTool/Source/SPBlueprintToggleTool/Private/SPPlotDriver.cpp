@@ -40,7 +40,8 @@ namespace SPPlotDriver
 	static const FName Bound(TEXT("SP_PlotBound"));
 	static const FName Active(TEXT("SP_PlotActive"));
 	static const FName NextScan(TEXT("SP_PlotNextScan"));
-	static const FString Label(TEXT("SP Plot Driver | v1"));
+	static const FString LegacyLabel(TEXT("SP Plot Driver | v1"));
+	static const FString Label(TEXT("SP Plot Driver | v2"));
 
 	static UK2Node_CustomEvent* FindEvent(UEdGraph* Graph, FName Name)
 	{
@@ -177,10 +178,97 @@ namespace SPPlotDriver
 			SPPlotClock::Attach(BP, Entry, PC, Nodes, FVector2D(430, Y + 240), R);
 		}
 
+		struct FMatchLoop
+		{
+			UEdGraphPin* Actor;
+			UEdGraphPin* Body;
+			UEdGraphPin* Matched;
+			UEdGraphPin* Completed;
+			UEdGraphPin* Unavailable;
+		};
+
+		UK2Node_ClassDynamicCast* ResolveClass(UEdGraphPin* Start, const TCHAR* ClassPath, UClass* Base, int X, int Row)
+		{
+			auto* Path = Call(UKismetSystemLibrary::StaticClass(), TEXT("MakeSoftClassPath"), X - 970, Row + 1040);
+			SetDefaultValue(P(Path, TEXT("PathString")), ClassPath);
+			auto* Soft = Call(UKismetSystemLibrary::StaticClass(), TEXT("Conv_SoftClassPathToSoftClassRef"), X - 610, Row + 1040);
+			Wire(P(Path), Soft, TEXT("SoftClassPath"));
+			auto* Resolve = Call(UKismetSystemLibrary::StaticClass(), TEXT("Conv_SoftClassReferenceToClass"), X - 240, Row + 1040);
+			Wire(P(Soft), Resolve, TEXT("SoftClass"));
+			return CastTo<UK2Node_ClassDynamicCast>(Start, P(Resolve), Base, X, Row);
+		}
+
+		FMatchLoop MatchingBodies(UEdGraphPin* Start, const TCHAR* ClassPath)
+		{
+			auto* Plot = ResolveClass(Start, ClassPath, AActor::StaticClass(), 710, 0);
+			auto* Actors = Call(UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"), 1060, 0);
+			Wire(Plot->GetValidCastPin(), Actors, K::PN_Execute);
+			Wire(Plot->GetCastResultPin(), Actors, TEXT("ActorClass"));
+			auto* Outer = Each(P(Actors, K::PN_Then), P(Actors, TEXT("OutActors")), 1480, 0);
+			auto* Actor = P(Outer, TEXT("Array Element"));
+			auto* Components = Call(AActor::StaticClass(), TEXT("K2_GetComponentsByClass"), 1770, 400, Actor);
+			GetDefault<K>()->TrySetDefaultObject(*P(Components, TEXT("ComponentClass")), USkeletalMeshComponent::StaticClass());
+			auto* Inner = Each(P(Outer, TEXT("LoopBody")), P(Components), 2200, 0);
+			auto* Body = P(Inner, TEXT("Array Element"));
+			auto* Exec = If(P(Inner, TEXT("LoopBody")), Valid(Body, 2450, 240), 2700, 0);
+			auto* Owner = P(Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), 2320, 820));
+			auto* Asset = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetSkeletalMeshAsset"), 2670, 790, Owner));
+			auto* Other = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetSkeletalMeshAsset"), 2670, 520, Body));
+			auto* Match = Math(TEXT("EqualEqual_ObjectObject"), Asset, Other, 2990, 630);
+			Exec = If(Exec, Math(TEXT("BooleanAND"), Match, Valid(Asset, 2990, 950), 3280, 620), 3390, 0);
+			return {Actor, Body, Exec, P(Outer, TEXT("Completed")), Plot->GetInvalidCastPin()};
+		}
+
+		UEdGraphPin* Showing(UEdGraphPin* Actor, UEdGraphPin* Body, int32 X)
+		{
+			// Never use a recently-rendered timestamp alone. It can stay true
+			// indefinitely on a suspended actor after the camera cuts away.
+			auto* Hidden = Keep(SpawnVariableGet(G, TEXT("bHidden"), AActor::StaticClass(), FVector2D(X, Y + 1470)));
+			Connect(Actor, FindSelfPin(Hidden), R, TEXT("Plot actor hidden"));
+			auto* Visible = P(Call(USceneComponent::StaticClass(), TEXT("IsVisible"), X, 1730, Body));
+			auto* InGame = Keep(SpawnVariableGet(G, TEXT("bHiddenInGame"), USceneComponent::StaticClass(), FVector2D(X, Y + 1900)));
+			Connect(Body, FindSelfPin(InGame), R, TEXT("Plot component hidden"));
+			auto* Suppressed = Math(TEXT("BooleanOR"), P(Hidden, TEXT("bHidden")), P(InGame, TEXT("bHiddenInGame")), X + 340, 1530);
+			auto* Recent = Call(UPrimitiveComponent::StaticClass(), TEXT("WasRecentlyRendered"), X + 340, 1950, Body);
+			SetDefaultValue(P(Recent, TEXT("Tolerance")), TEXT("0.2"));
+			auto* Rendered = Math(TEXT("BooleanAND"), Visible, P(Recent), X + 710, 1890);
+			auto* Allowed = Math(TEXT("Not_PreBool"), Suppressed, nullptr, X + 710, 1530);
+			return Math(TEXT("BooleanAND"), Allowed, Rendered, X + 990, 1620);
+		}
+
+		UK2Node_ExecutionSequence* RegisterBody(UEdGraphPin* Exec, UEdGraphPin* Body, int32 Branches)
+		{
+			auto* Add = ArrayOp(TEXT("Array_AddUnique"), Found, 3710, 0);
+			Wire(Exec, Add, K::PN_Execute);
+			Wire(Body, Add, TEXT("NewItem"));
+			Exec = Set(P(Add, K::PN_Then), Mesh, Body, 4050, 0);
+			return Seq(Exec, 4320, 0, Branches);
+		}
+
+		UEdGraphPin* NeedsUpdate(UEdGraphPin* Body)
+		{
+			auto* Has = ArrayOp(TEXT("Array_Contains"), Registered, 4610, 430);
+			Wire(Body, Has, TEXT("ItemToFind"));
+			auto* NewlyAdded = Math(TEXT("Not_PreBool"), P(Has), nullptr, 4920, 430);
+			return Math(TEXT("BooleanOR"), NewlyAdded, Get(Dirty, 4900, 700), 5240, 480);
+		}
+
+		// Run before PlotActor commits Found and clears Dirty. Only a visible NPC
+		// stays registered, so a returning component receives fresh material overrides.
+		// Never nominate an NPC for input, even if there are no dialogue actors.
+		void SceneNPCs(UEdGraphPin* Start)
+		{
+			const auto Loop = MatchingBodies(Start, TEXT("/Script/SPGameFramework.SceneNPCActor"));
+			auto* Visible = If(Loop.Matched, Showing(Loop.Actor, Loop.Body, 2700), 3690, 1270);
+			auto* Dispatch = RegisterBody(Visible, Loop.Body, 2);
+			Invoke(If(Dispatch->GetThenPinGivenIndex(0), NeedsUpdate(Loop.Body), 5600, 0), Effects, 5900, 0);
+			Invoke(Dispatch->GetThenPinGivenIndex(1), Slots, 4630, 920);
+		}
+
 		void BuildScan(UEdGraphPin* Start)
 		{
-			// Refresh membership separately from input. Keep invisible preloads in
-			// the target list but never open a panel or unhide the actor for them.
+			// Refresh membership separately from input. Keep invisible dialogue
+			// preloads in the target list but never unhide the actor for them.
 			auto* Time = P(Call(UGameplayStatics::StaticClass(), TEXT("GetTimeSeconds"), -1420, 400));
 			auto* Due = Math(TEXT("GreaterEqual_DoubleDouble"), Time, Get(NextScan, -1420, 610), -1100, 520);
 			auto* Refresh = Math(TEXT("BooleanOR"), Due, Get(Dirty, -1100, 760), -780, 550);
@@ -192,54 +280,11 @@ namespace SPPlotDriver
 			Exec = Set(Exec, Candidate, nullptr, 10, 0);
 			auto* Clear = ArrayOp(TEXT("Array_Clear"), Found, 300, 0);
 			Wire(Exec, Clear, K::PN_Execute);
-
-			auto* Path = Call(UKismetSystemLibrary::StaticClass(), TEXT("MakeSoftClassPath"), -260, 1040);
-			SetDefaultValue(P(Path, TEXT("PathString")), TEXT("/Script/SPGameFramework.PlotActor"));
-			auto* Soft = Call(UKismetSystemLibrary::StaticClass(), TEXT("Conv_SoftClassPathToSoftClassRef"), 100, 1040);
-			Wire(P(Path), Soft, TEXT("SoftClassPath"));
-			auto* Resolve = Call(UKismetSystemLibrary::StaticClass(), TEXT("Conv_SoftClassReferenceToClass"), 470, 1040);
-			Wire(P(Soft), Resolve, TEXT("SoftClass"));
-			auto* Plot = CastTo<UK2Node_ClassDynamicCast>(P(Clear, K::PN_Then), P(Resolve), AActor::StaticClass(), 710, 0);
-			auto* Actors = Call(UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"), 1060, 0);
-			Wire(Plot->GetValidCastPin(), Actors, K::PN_Execute);
-			Wire(Plot->GetCastResultPin(), Actors, TEXT("ActorClass"));
-			auto* Outer = Each(P(Actors, K::PN_Then), P(Actors, TEXT("OutActors")), 1480, 0);
-			auto* Actor = P(Outer, TEXT("Array Element"));
-			auto* Components = Call(AActor::StaticClass(), TEXT("K2_GetComponentsByClass"), 1770, 400, Actor);
-			GetDefault<K>()->TrySetDefaultObject(*P(Components, TEXT("ComponentClass")), USkeletalMeshComponent::StaticClass());
-			auto* Inner = Each(P(Outer, TEXT("LoopBody")), P(Components), 2200, 0);
-			auto* Body = P(Inner, TEXT("Array Element"));
-			Exec = If(P(Inner, TEXT("LoopBody")), Valid(Body, 2450, 240), 2700, 0);
-			auto* Owner = P(Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), 2320, 820));
-			auto* Asset = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetSkeletalMeshAsset"), 2670, 790, Owner));
-			auto* Other = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetSkeletalMeshAsset"), 2670, 520, Body));
-			auto* Match = Math(TEXT("EqualEqual_ObjectObject"), Asset, Other, 2990, 630);
-			Exec = If(Exec, Math(TEXT("BooleanAND"), Match, Valid(Asset, 2990, 950), 3280, 620), 3390, 0);
-			auto* Add = ArrayOp(TEXT("Array_AddUnique"), Found, 3710, 0);
-			Wire(Exec, Add, K::PN_Execute);
-			Wire(Body, Add, TEXT("NewItem"));
-			Exec = Set(P(Add, K::PN_Then), Mesh, Body, 4050, 0);
-			auto* Dispatch = Seq(Exec, 4320, 0, 3);
-			auto* Has = ArrayOp(TEXT("Array_Contains"), Registered, 4610, 430);
-			Wire(Body, Has, TEXT("ItemToFind"));
-			auto* NewlyAdded = Math(TEXT("Not_PreBool"), P(Has), nullptr, 4920, 430);
-			auto* Changed = Math(TEXT("BooleanOR"), NewlyAdded, Get(Dirty, 4900, 700), 5240, 480);
-			// A scene can replace materials between preload and first render.
-			// Reproject on the first visible frame as well as on selection changes.
-
-			// Never use a recently-rendered timestamp alone. It can stay true
-			// indefinitely on a suspended actor after the camera cuts away.
-			auto* Hidden = Keep(SpawnVariableGet(G, TEXT("bHidden"), AActor::StaticClass(), FVector2D(4570, Y + 1470)));
-			Connect(Actor, FindSelfPin(Hidden), R, TEXT("Plot actor hidden"));
-			auto* Visible = P(Call(USceneComponent::StaticClass(), TEXT("IsVisible"), 4560, 1730, Body));
-			auto* InGame = Keep(SpawnVariableGet(G, TEXT("bHiddenInGame"), USceneComponent::StaticClass(), FVector2D(4560, Y + 1900)));
-			Connect(Body, FindSelfPin(InGame), R, TEXT("Plot component hidden"));
-			auto* Suppressed = Math(TEXT("BooleanOR"), P(Hidden, TEXT("bHidden")), P(InGame, TEXT("bHiddenInGame")), 4900, 1530);
-			auto* Recent = Call(UPrimitiveComponent::StaticClass(), TEXT("WasRecentlyRendered"), 4900, 1950, Body);
-			SetDefaultValue(P(Recent, TEXT("Tolerance")), TEXT("0.2"));
-			auto* Showing = Math(TEXT("BooleanAND"), Visible, P(Recent), 5270, 1890);
-			Exec = If(Dispatch->GetThenPinGivenIndex(0), Suppressed, 5260, 1190, false);
-			Exec = If(Exec, Showing, 5550, 1270);
+			const auto Loop = MatchingBodies(P(Clear, K::PN_Then), TEXT("/Script/SPGameFramework.PlotActor"));
+			auto* Body = Loop.Body;
+			auto* Dispatch = RegisterBody(Loop.Matched, Body, 3);
+			auto* Changed = NeedsUpdate(Body);
+			Exec = If(Dispatch->GetThenPinGivenIndex(0), Showing(Loop.Actor, Body, 4420), 5550, 1270);
 			// Multiple doubles can be visible together. Select one input owner
 			// while still applying the same choices to every matching component.
 			Exec = If(Exec, Valid(Get(Candidate, 5550, 1690), 5830, 1660), 5900, 1270, false);
@@ -254,8 +299,8 @@ namespace SPPlotDriver
 			// Update active input only after scanning all components. Release old
 			// references in one pass, including when all actors have disappeared.
 			auto* Commit = Keep(SpawnVariableSet(G, Registered, nullptr, FVector2D(1940, Y + 2390)));
-			Wire(P(Outer, TEXT("Completed")), Commit, K::PN_Execute);
-			Wire(Plot->GetInvalidCastPin(), Commit, K::PN_Execute);
+			Wire(Loop.Completed, Commit, K::PN_Execute);
+			Wire(Loop.Unavailable, Commit, K::PN_Execute);
 			Wire(Get(Found, 1650, 2540), Commit, Registered);
 			Exec = Set(P(Commit, K::PN_Then), Mesh, nullptr, 2290, 2390);
 			Exec = Set(Exec, Dirty, nullptr, 2610, 2390, TEXT("false"));
@@ -287,14 +332,79 @@ namespace SPPlotDriver
 		}
 	};
 
+	// Fresh graphs and upgrades share this insertion point. Preserve the existing
+	// clock, panel and effect listeners. Comment membership is not serialized,
+	// so identify the Found.Clear -> PlotActor cast edge by its pins.
+	static bool InstallSceneNPCs(UAnimBlueprint* BP, UEdGraphNode_Comment* Driver, UEdGraph* ForEach, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		auto* Graph = Driver->GetGraph();
+		UEdGraphPin* Start = nullptr;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			auto* Clear = Cast<UK2Node_CallArrayFunction>(Node);
+			if (!Clear || Clear->FunctionReference.GetMemberName() != TEXT("Array_Clear")) continue;
+			auto* Array = Clear->FindPin(TEXT("TargetArray"));
+			if (!Array || Array->LinkedTo.Num() != 1) continue;
+			auto* Source = Cast<UK2Node_VariableGet>(Array->LinkedTo[0]->GetOwningNode());
+			if (!Source || Source->VariableReference.GetMemberName() != Found) continue;
+			auto* Then = Clear->FindPin(K::PN_Then);
+			if (!Then || Then->LinkedTo.Num() != 1 || !Then->LinkedTo[0]->GetOwningNode()->IsA<UK2Node_ClassDynamicCast>()) continue;
+			if (Start)
+			{
+				Result.Errors.Add(TEXT("Multiple plot scan entry points. Cannot safely upgrade the plot driver."));
+				return false;
+			}
+			Start = Then;
+		}
+		if (!Start || !FindEvent(Graph, Effects) || !FindEvent(Graph, Slots))
+		{
+			Result.Errors.Add(TEXT("The v1 plot driver is incomplete. Restore its generated scan and projection events before upgrading."));
+			return false;
+		}
+
+		auto* Dialogue = Start->LinkedTo[0];
+		const int32 Y = FindNextLayoutBaseY(Graph);
+		FBuilder B{Graph, BP, Result, {}, ForEach, Y};
+		auto* Passes = B.Keep(SpawnSequence(Graph, FVector2D(230, Y), 2));
+		if (!Passes) return false;
+		B.SceneNPCs(Passes->GetThenPinGivenIndex(0));
+		auto* Box = SpawnCommentBox(Graph, TEXT("SP Scene NPCs"), FVector2D(-500, Y - 180),
+			FVector2D(7000, 2630), FLinearColor(.04f, .17f, .21f));
+		if (!Box) Result.Errors.Add(TEXT("Cannot create the scene NPC comment box."));
+		if (Box && Result.Errors.IsEmpty())
+		{
+			Start->GetOwningNode()->Modify();
+			Dialogue->GetOwningNode()->Modify();
+			Start->BreakLinkTo(Dialogue);
+			B.Wire(Start, Passes, K::PN_Execute);
+			Connect(Passes->GetThenPinGivenIndex(1), Dialogue, Result, TEXT("Continue dialogue scan"));
+		}
+		if (!Result.Errors.IsEmpty())
+		{
+			if (Box) Graph->RemoveNode(Box);
+			for (auto* Node : B.Nodes) Graph->RemoveNode(Node);
+			Connect(Start, Dialogue, Result, TEXT("Restore dialogue scan"));
+			return false;
+		}
+		AddNodesToComment(Box, B.Nodes);
+		Driver->Modify();
+		Driver->NodeComment = Label;
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+		return true;
+	}
+
 	bool Install(UAnimBlueprint* BP, FSPBlueprintToggleGeneratorResult& Result)
 	{
 		if (!BP || !FSPSlotVisibility::PreviewMesh(BP)) return false;
 		auto* Graph = FBlueprintEditorUtils::FindEventGraph(BP);
 		if (!Graph) return false;
+		UEdGraphNode_Comment* Legacy = nullptr;
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
-			if (Node && Node->NodeComment == Label && Node->IsA<UEdGraphNode_Comment>() && FindEvent(Graph, Tick)) return true;
+			auto* Box = Cast<UEdGraphNode_Comment>(Node);
+			if (!Box) continue;
+			if (Box->NodeComment == Label && FindEvent(Graph, Tick)) return true;
+			if (Box->NodeComment == LegacyLabel && FindEvent(Graph, Tick)) Legacy = Box;
 		}
 		auto* Macros = LoadObject<UBlueprint>(nullptr, TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
 		UEdGraph* Loop = nullptr;
@@ -306,6 +416,7 @@ namespace SPPlotDriver
 			Result.Errors.Add(TEXT("StandardMacros.ForEachLoop is required for plot support."));
 			return false;
 		}
+		if (Legacy) return InstallSceneNPCs(BP, Legacy, Loop, Result);
 		for (FName Name : {Tick, Input, Exit, Effects, Slots})
 		{
 			if (FindEvent(Graph, Name))
@@ -350,10 +461,14 @@ namespace SPPlotDriver
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
 		B.Build();
 		if (!Result.Errors.IsEmpty()) return false;
-		auto* Box = SpawnCommentBox(Graph, Label, FVector2D(-3000, Y - 180), FVector2D(10500, 5820), FLinearColor(.04f, .17f, .21f));
+		auto* Box = SpawnCommentBox(Graph, LegacyLabel, FVector2D(-3000, Y - 180), FVector2D(10500, 5820), FLinearColor(.04f, .17f, .21f));
+		if (!Box)
+		{
+			Result.Errors.Add(TEXT("Cannot create the plot driver comment box."));
+			return false;
+		}
 		AddNodesToComment(Box, B.Nodes);
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
-		return true;
+		return InstallSceneNPCs(BP, Box, Loop, Result);
 	}
 
 	void AddSavePackage(UBlueprint* BP, TArray<UPackage*>& Packages)
