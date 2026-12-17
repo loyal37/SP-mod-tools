@@ -13,11 +13,13 @@
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/SphereComponent.h"
 #include "Editor.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraphNode_Comment.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/Engine.h"
 #include "Engine/LatentActionManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
@@ -39,6 +41,7 @@
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "TimerManager.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
@@ -127,7 +130,8 @@ namespace SPSlotVisibilityTests
 				}
 				if (Function == TEXT("GetDisablePostProcessBlueprint"))
 				{
-					++Out.PostProcessQueries;
+					// Keyboard and follow guards also read this flag independently.
+					if (Node->NodeComment == TEXT("SP Slot Visibility (generated)")) ++Out.PostProcessQueries;
 					continue;
 				}
 				if (Function == TEXT("SetDisablePostProcessBlueprint"))
@@ -246,7 +250,9 @@ namespace SPSlotVisibilityTests
 			return Rule.Mode == EMode::AlwaysShow || Rule.Mode == EMode::FollowToggle;
 		}) ? 1 : 0;
 		const bool bDriver = SPPlotClock::Find(Anim) != nullptr;
-		Test.TestEqual(TEXT("Each component guard checks its active instance"), Calls.InstanceChecks, ExpectedFormation + ExpectedRecovery + int32(bDriver));
+		const bool bFollow = Anim->GeneratedClass && Anim->GeneratedClass->FindFunctionByName(TEXT("SP_FollowTick"));
+		Test.TestEqual(TEXT("Each component guard checks its active instance"), Calls.InstanceChecks,
+			ExpectedFormation + ExpectedRecovery + int32(bDriver) + int32(bFollow));
 		Test.TestEqual(TEXT("Plot writes have matching queries"), Calls.PlotWrites.Num(), Calls.PlotQueries.Num());
 		for (const FName Slot : Calls.PlotWrites)
 		{
@@ -659,6 +665,139 @@ bool FSPPlotDriverDiscovery::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Replacement receives outfit"), Next->IsMaterialSectionShown(0, 0));
 	Next->DestroyComponent();
 	TestNull(TEXT("Destroyed component is released"), Frame());
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSPPlotFollowProxy,
+	"SP.BlueprintToggleTool.Plot.FollowProxy",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSPPlotFollowProxy::RunTest(const FString& Parameters)
+{
+	using namespace SPSlotVisibilityTests;
+	FFixture Fixture;
+	auto* Anim = Fixture.Anim.Get();
+	auto* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("Stock body"), Cube) || !TestNotNull(TEXT("Animation Blueprint"), Anim)) return false;
+	auto* Mesh = DuplicateObject<USkeletalMesh>(Cube, Fixture.Package, TEXT("SK_FollowBody"));
+	Mesh->GetMaterials()[0].MaterialSlotName = TEXT("Outfit");
+	Anim->TargetSkeleton = Mesh->GetSkeleton();
+	Anim->SetPreviewMesh(Mesh, false);
+	FSPBlueprintToggleGeneratorResult Result;
+	if (!SPPlotDriver::Install(Anim, Result))
+	{
+		for (const FString& Reason : Result.Errors) AddError(Reason);
+		return false;
+	}
+	auto* Graph = FBlueprintEditorUtils::FindEventGraph(Anim);
+	int32 Markers = 0;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		auto* Path = Node->FindPin(TEXT("PathString"));
+		if (Path && Path->DefaultValue == TEXT("/Script/SPGameFramework.SPFollowAnimationComponent"))
+		{
+			SPToggleGenerator::SetDefaultValue(Path, USphereComponent::StaticClass()->GetPathName());
+			++Markers;
+		}
+	}
+	if (!TestTrue(TEXT("Follow component lookup"), Markers > 0) || !AddMaterialProbe(*this, Graph)) return false;
+	FString Error;
+	if (!FSPSlotVisibility::Apply(Anim, { { TEXT("Outfit"), 0, EMode::AlwaysHide } }, Error))
+	{
+		AddError(Error);
+		return false;
+	}
+	auto* Bound = FindFProperty<FBoolProperty>(Anim->GeneratedClass.Get(), TEXT("SP_PlotBound"));
+	auto* Target = FindFProperty<FObjectPropertyBase>(Anim->GeneratedClass.Get(), SPPlotDriver::Target);
+	if (!TestNotNull(TEXT("Clock binding"), Bound) || !TestNotNull(TEXT("Input owner"), Target)) return false;
+	Mesh->SetPostProcessAnimBlueprint(Anim->GeneratedClass.Get());
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	};
+	FEditorScriptExecutionGuard Guard;
+
+	// A follow proxy retains its post-process instance after the game disables
+	// animation updates. Simulate the subsequent reset of its material sections.
+	auto SpawnBody = [&](bool bFollower) -> USkeletalMeshComponent*
+	{
+		auto* Actor = World->SpawnActor<ACharacter>();
+		if (!Actor) return nullptr;
+		if (bFollower)
+		{
+			auto* Marker = NewObject<USphereComponent>(Actor);
+			Marker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Marker->SetupAttachment(Actor->GetRootComponent());
+			Marker->RegisterComponent();
+		}
+		auto* Body = Actor->GetMesh();
+		Body->SetSkinnedAssetAndUpdate(Mesh, false);
+		Body->SetDisablePostProcessBlueprint(true);
+		Body->SetLastRenderTime(World->GetTimeSeconds());
+		Body->ShowAllMaterialSections(0);
+		Body->EmptyOverrideMaterials();
+		return Body;
+	};
+
+	// Only advance the isolated timer manager. No player, controller, clock
+	// or BlueprintUpdateAnimation is available to drive this recovery.
+	auto& Timers = World->GetTimerManager();
+	uint64 Frame = GFrameCounter;
+	auto Pulse = [&]()
+	{
+		TGuardValue<uint64> ScopedFrame(GFrameCounter, ++Frame);
+		Timers.Tick(0.11f);
+	};
+	auto* Unrelated = SpawnBody(false);
+	auto* Proxy = SpawnBody(true);
+	if (!TestNotNull(TEXT("Same mesh without marker"), Unrelated) || !TestNotNull(TEXT("Follow body"), Proxy)) return false;
+	auto* Instance = Proxy->GetPostProcessInstance();
+	if (!TestNotNull(TEXT("Disabled follow instance"), Instance)) return false;
+	TestTrue(TEXT("Slot was reset before recovery"), Proxy->IsMaterialSectionShown(0, 0));
+	Pulse(); // Activate pending timers.
+	Pulse();
+	TestFalse(TEXT("Follow proxy restores slots"), Proxy->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Follow proxy restores material"), Proxy->GetNumOverrideMaterials(), 1);
+	Proxy->ShowAllMaterialSections(0);
+	Proxy->EmptyOverrideMaterials();
+	Pulse();
+	TestFalse(TEXT("Later section reset is corrected"), Proxy->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Stable follow skips repeated material creation"), Proxy->GetNumOverrideMaterials(), 0);
+	TestTrue(TEXT("Follow keeps post-processing disabled"), Proxy->GetDisablePostProcessBlueprint());
+	TestFalse(TEXT("Follow never claims the controller clock"), Bound->GetPropertyValue_InContainer(Instance));
+	TestNull(TEXT("Follow never claims input"), Target->GetObjectPropertyValue_InContainer(Instance));
+	TestTrue(TEXT("Unmarked copy keeps its slot"), Unrelated->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Unmarked copy keeps its material"), Unrelated->GetNumOverrideMaterials(), 0);
+
+	Proxy->GetOwner()->SetActorHiddenInGame(true);
+	Proxy->ShowAllMaterialSections(0);
+	Pulse();
+	TestTrue(TEXT("Hidden proxy is left alone"), Proxy->IsMaterialSectionShown(0, 0));
+	Proxy->GetOwner()->SetActorHiddenInGame(false);
+	Pulse();
+	TestFalse(TEXT("Revealed proxy restores its slots"), Proxy->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Revealed proxy refreshes materials"), Proxy->GetNumOverrideMaterials(), 1);
+
+	// The game can finish attaching the follow component after the AnimBP starts.
+	auto* LateMarker = NewObject<USphereComponent>(Unrelated->GetOwner());
+	LateMarker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	LateMarker->RegisterComponent();
+	Pulse();
+	TestFalse(TEXT("Delayed component is recognized"), Unrelated->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Delayed component gets the outfit"), Unrelated->GetNumOverrideMaterials(), 1);
+
+	Proxy->GetOwner()->Destroy();
+	auto* Replacement = SpawnBody(true);
+	if (!TestNotNull(TEXT("Recreated follow body"), Replacement)) return false;
+	Pulse();
+	Pulse();
+	TestFalse(TEXT("Replacement recovers independently"), Replacement->IsMaterialSectionShown(0, 0));
+	TestEqual(TEXT("Replacement has its own material projection"), Replacement->GetNumOverrideMaterials(), 1);
 	return !HasAnyErrors();
 }
 

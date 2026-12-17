@@ -9,6 +9,7 @@
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphPin.h"
@@ -1881,21 +1882,41 @@ namespace SPToggleGenerator
 	static UEdGraphPin* PlotKeyEntry(UEdGraph* Graph, UEdGraphPin* Update, FVector2D Pos,
 		TArray<UEdGraphNode*>& Nodes, FSPBlueprintToggleGeneratorResult& Result)
 	{
+		// A preview world can have no controller. A separate execution branch
+		// keeps every pure key query (including modifiers) behind this check.
+		auto* Controller = SpawnCall(Graph, UGameplayStatics::StaticClass(), TEXT("GetPlayerController"), Pos + FVector2D(1240, 250), Result);
+		auto* ControllerValid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), Pos + FVector2D(1560, 250), Result);
+		auto* Poll = SpawnBranch(Graph, Pos + FVector2D(1820, 0));
+		Nodes.Append({Controller, ControllerValid, Poll});
+		SetDefaultValue(FindAnyPin(Controller, TEXT("PlayerIndex")), TEXT("0"));
+		Connect(FindAnyPin(Controller, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(ControllerValid, TEXT("Object")), Result, TEXT("Shortcut controller"));
+		Connect(FindAnyPin(ControllerValid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Poll, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Controller available"));
+		auto* PollIn = FindAnyPin(Poll, UEdGraphSchema_K2::PN_Execute);
+		auto* PollOut = FindAnyPin(Poll, UEdGraphSchema_K2::PN_Then);
 		auto* Plot = SPPlotDriver::Subscribe(Graph, SPPlotDriver::Input);
-		if (!Plot) return Update;
+		if (!Plot)
+		{
+			Connect(Update, PollIn, Result, TEXT("World shortcut"));
+			return PollOut;
+		}
 		auto* Target = SpawnVariableGet(Graph, SPPlotDriver::Target, nullptr, Pos + FVector2D(0, 250));
 		auto* Valid = SpawnCall(Graph, UKismetSystemLibrary::StaticClass(), TEXT("IsValid"), Pos + FVector2D(220, 250), Result);
 		auto* Gate = SpawnBranch(Graph, Pos + FVector2D(480, 0));
-		auto* Merge = SpawnSequence(Graph, Pos + FVector2D(780, 0), 2);
-		Merge->NodeComment = TEXT("SP Plot Key Merge");
-		Merge->bCommentBubbleVisible = false;
-		Nodes.Append({Target, Valid, Gate, Merge});
+		// A follower can own a disabled post-process instance. Only the world
+		// update checks that flag: the dialogue clock must still work when suspended.
+		auto* Body = SpawnCall(Graph, UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), Pos + FVector2D(500, 250), Result);
+		auto* Disabled = SpawnCall(Graph, USkeletalMeshComponent::StaticClass(), TEXT("GetDisablePostProcessBlueprint"), Pos + FVector2D(820, 250), Result);
+		auto* SkipDisabled = SpawnBranch(Graph, Pos + FVector2D(1120, 0));
+		Nodes.Append({Target, Valid, Gate, Body, Disabled, SkipDisabled});
 		Connect(FindAnyPin(Target, SPPlotDriver::Target), FindAnyPin(Valid, TEXT("Object")), Result, TEXT("Plot active"));
 		Connect(FindAnyPin(Valid, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(Gate, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Plot owns input"));
 		Connect(Update, FindAnyPin(Gate, UEdGraphSchema_K2::PN_Execute), Result, TEXT("World input"));
-		Connect(FindAnyPin(Gate, UEdGraphSchema_K2::PN_Else), FindAnyPin(Merge, UEdGraphSchema_K2::PN_Execute), Result, TEXT("World shortcut"));
-		Connect(Plot, FindAnyPin(Merge, UEdGraphSchema_K2::PN_Execute), Result, TEXT("Plot shortcut"));
-		return Merge->GetThenPinGivenIndex(0);
+		Connect(FindAnyPin(Body, UEdGraphSchema_K2::PN_ReturnValue), FindSelfPin(Disabled), Result, TEXT("World mesh"));
+		Connect(FindAnyPin(Disabled, UEdGraphSchema_K2::PN_ReturnValue), FindAnyPin(SkipDisabled, UEdGraphSchema_K2::PN_Condition), Result, TEXT("Check post-process state"));
+		Connect(FindAnyPin(Gate, UEdGraphSchema_K2::PN_Else), FindAnyPin(SkipDisabled, UEdGraphSchema_K2::PN_Execute), Result, TEXT("World shortcut"));
+		Connect(FindAnyPin(SkipDisabled, UEdGraphSchema_K2::PN_Else), PollIn, Result, TEXT("Active world shortcut"));
+		Connect(Plot, PollIn, Result, TEXT("Plot shortcut"));
+		return PollOut;
 	}
 
 	static UEdGraphPin* RenderedOrPlot(UEdGraph* Graph, UK2Node_CallFunction* WasRendered, FVector2D Pos,
@@ -2021,7 +2042,7 @@ namespace SPToggleGenerator
 		}
 		Connect(FindAnyPin(GetOwningForRendered, UEdGraphSchema_K2::PN_ReturnValue), FindSelfPin(WasRendered), Result, TEXT("GetOwningComponent -> WasRecentlyRendered"));
 		TArray<UEdGraphNode*> PlotNodes;
-		EntryExec = PlotKeyEntry(Graph, EntryExec, FVector2D(-2640, BaseY), PlotNodes, Result);
+		EntryExec = PlotKeyEntry(Graph, EntryExec, FVector2D(-3380, BaseY), PlotNodes, Result);
 		auto* CanToggle = RenderedOrPlot(Graph, WasRendered, FVector2D(-760, BaseY + 970), PlotNodes, Result);
 		Connect(FindAnyPin(WasPressed, UEdGraphSchema_K2::PN_ReturnValue), AndNode->GetInputPin(0), Result, TEXT("WasPressed -> AND A"));
 		if (KeySpec.HasModifier())
@@ -4888,7 +4909,7 @@ FSPNestedToggleGeneratorResult FSPBlueprintToggleGenerator::GenerateNestedVisibi
 			return Finish();
 		}
 		TArray<UEdGraphPin*> UpdateContinuePins = {
-			PlotKeyEntry(Context.Graph, UpdateEntry, FVector2D(LeftX - 1300, UpdateY), Context.Nodes, Inner)
+			PlotKeyEntry(Context.Graph, UpdateEntry, FVector2D(LeftX - 2500, UpdateY), Context.Nodes, Inner)
 		};
 		int32 HandlerIndex = 0;
 		for (const FSPNestedToggleStateVariable& Variable : Compiled.Variables)

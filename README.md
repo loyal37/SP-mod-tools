@@ -17,6 +17,10 @@ The plugin descriptor should be at `<Project>/Plugins/SP mod tools/SPBlueprintTo
 
 ## Upgrade an existing character
 
+### Restore companion outfits
+
+Version 1.1.9 adds [outfit recovery for following companions](SPBlueprintToggleTool/README.md#following-companions). Recompile the **Toggle Tree** or regenerate standalone switches, save the Animation Blueprint and recook it. Companions use their own saved choices even when the original playable character leaves the party.
+
 ### Sync the player and scene NPCs
 
 With the 1.1.8 plugin, compile the character's **Toggle Tree** or regenerate its standalone switches, then save and recook the Animation Blueprint. Visible [scene NPCs](SPBlueprintToggleTool/README.md#scene-npcs) with the same body mesh follow the player's outfit and material choices. Keep the existing clock and SaveGame Blueprints in the mod. An unchanged 1.1.7 panel can stay in place.

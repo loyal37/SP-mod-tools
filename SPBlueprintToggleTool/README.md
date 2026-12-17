@@ -1,11 +1,11 @@
 # SP Blueprint Toggle Tool
 
-Version 1.1.8 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
+Version 1.1.9 is a SilverPalace Unreal Engine 5.4 editor plugin that generates character material toggle Blueprints, assigns skeletal mesh material slots in bulk, creates four-texture material instances, and exports selected cooked assets.
 
 ## Features
 
 - Generate show/hide Blueprints for one or several material sections.
-- Keep outfit visibility, textures and materials in sync on [scene NPCs](#scene-npcs) and during [supported real-time dialogue](#real-time-dialogue).
+- Keep outfits in sync on [scene NPCs](#scene-npcs), [following companions](#following-companions) and during [supported real-time dialogue](#real-time-dialogue).
 - Keep individual custom slots visible, hidden or synchronized with an existing visibility toggle.
 - Cycle between material groups of different sizes with `5+6;8+10+12`; a semicolon cycle does not add a hide-all state.
 - Generate multi-texture cycle Blueprints for one or several material slots.
@@ -92,6 +92,14 @@ If the head appears without the body, open **Slot Visibility** and click **Apply
 The generated graph can restore the character's main mesh when the game hides the entire component. It requires an active post-process instance, a valid slot that should be shown, and a visible skeletal mesh attached to the body on the same character. The attached mesh asset name must contain `_Face` or `_Hair`. This check includes nested attachments. The graph changes only the main mesh's visibility flag and leaves each slot under its existing rule.
 
 The check skips actors and components marked **Hidden in Game**, disabled post-processing and selections where all managed slots should be hidden. It needs the Animation Blueprint to run. A scene that deliberately hides only the body while keeping the head visible can also meet these conditions. Check character swaps and cutscenes after upgrading.
+
+#### Following companions
+
+The game can replace a scene NPC with a companion and remove the original playable character. The companion restores its own saved outfit choices even when the game suspends post-processing. Every 0.1 seconds of game time, the companion checks its visible body sections. It applies materials and texture overrides on first display, after a selection change and when it returns to view.
+
+The companion needs an initialized post-process instance and an `SPFollowAnimationComponent`. It keeps the game's animation settings and leaves input, the panel and saving to the player. Follow modes that use the same component share this logic. Hand-holding still needs in-game confirmation.
+
+Compile the **Toggle Tree** again or regenerate your standalone switches, save the updated Animation Blueprint, then cook and package it. Keep the existing clock, SaveGame and panel assets if your switch layout has not changed. To test, change the outfit, invite the character to follow you, then dismiss and reinvite them.
 
 #### Scene NPCs
 

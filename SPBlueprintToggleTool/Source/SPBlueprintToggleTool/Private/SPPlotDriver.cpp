@@ -11,11 +11,13 @@
 #include "EdGraphSchema_K2.h"
 #include "EdGraphSchema_K2_Actions.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "K2Node_CallArrayFunction.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_ClassDynamicCast.h"
 #include "K2Node_CustomEvent.h"
+#include "K2Node_DynamicCast.h"
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_MacroInstance.h"
@@ -41,7 +43,9 @@ namespace SPPlotDriver
 	static const FName Active(TEXT("SP_PlotActive"));
 	static const FName NextScan(TEXT("SP_PlotNextScan"));
 	static const FString LegacyLabel(TEXT("SP Plot Driver | v1"));
-	static const FString Label(TEXT("SP Plot Driver | v2"));
+	static const FString SceneLabel(TEXT("SP Plot Driver | v2"));
+	static const FString Label(TEXT("SP Plot Driver | v3"));
+	static const FName FollowTick(TEXT("SP_FollowTick"));
 
 	static UK2Node_CustomEvent* FindEvent(UEdGraph* Graph, FName Name)
 	{
@@ -265,6 +269,65 @@ namespace SPPlotDriver
 			Invoke(Dispatch->GetThenPinGivenIndex(1), Slots, 4630, 920);
 		}
 
+		// A companion keeps its initialized post-process instance but the game
+		// disables its animation updates and can remove the player's original pawn.
+		// The timer is local to this instance. It never binds a controller clock.
+		void BuildFollow()
+		{
+			auto* Event = Keep(SpawnCustomEvent(G, FollowTick, FVector2D(-2630, Y + 780)));
+			auto* Actor = P(Call(UAnimInstance::StaticClass(), TEXT("GetOwningActor"), -2590, 430));
+			auto* Body = P(Call(UAnimInstance::StaticClass(), TEXT("GetOwningComponent"), -2560, 1160));
+			auto* Init = GetEventExecutionEntry(G, TEXT("BlueprintInitializeAnimation"), FVector2D(-3020, Y), R);
+			auto* Character = CastTo<UK2Node_DynamicCast>(Init, Actor, ACharacter::StaticClass(), -2130, 0);
+			auto* First = Set(Character->GetValidCastPin(), Dirty, nullptr, -1730, 0, TEXT("true"));
+			auto* Timer = Call(UKismetSystemLibrary::StaticClass(), TEXT("K2_SetTimerDelegate"), -1180, 0);
+			Wire(First, Timer, K::PN_Execute);
+			Wire(P(Event, UK2Node_Event::DelegateOutputName), Timer, TEXT("Delegate"));
+			SetDefaultValue(P(Timer, TEXT("Time")), TEXT("0.1"));
+			SetDefaultValue(P(Timer, TEXT("bLooping")), TEXT("false"));
+
+			// A stale callback must not update a recycled character or mesh.
+			auto* Exec = If(P(Event, K::PN_Then), Valid(Actor, -2250, 600), -2080, 780);
+			Exec = If(Exec, Valid(Body, -2240, 1190), -1810, 780);
+			auto* Current = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetPostProcessInstance"), -1800, 1370, Body));
+			auto* Self = Keep(FEdGraphSchemaAction_K2NewNode::SpawnNode<UK2Node_Self>(G, FVector2D(-1710, Y + 1580), EK2NewNodeFlags::None));
+			Exec = If(Exec, Math(TEXT("EqualEqual_ObjectObject"), Current, P(Self, K::PN_Self), -1430, 1290), -1460, 780);
+			auto* Player = P(Call(UGameplayStatics::StaticClass(), TEXT("GetPlayerPawn"), -1320, 1570));
+			Exec = If(Exec, Math(TEXT("NotEqual_ObjectObject"), Actor, Player, -970, 1410), -1100, 780);
+			Exec = If(Exec, Get(Bound, -780, 1110), -730, 780, false);
+
+			// The follow component can be attached after the body is initialized.
+			// Retry briefly during spawn, then renew only for a marked companion.
+			auto* Class = ResolveClass(Exec, TEXT("/Script/SPGameFramework.SPFollowAnimationComponent"),
+				UActorComponent::StaticClass(), 240, 780);
+			auto* Find = Call(AActor::StaticClass(), TEXT("GetComponentByClass"), 720, 1150, Actor);
+			Wire(Class->GetCastResultPin(), Find, TEXT("ComponentClass"));
+			auto* Follows = Valid(P(Find), 1050, 1140);
+			auto* Age = P(Call(AActor::StaticClass(), TEXT("GetGameTimeSinceCreation"), 650, 1590, Actor));
+			auto* Spawning = Call(UKismetMathLibrary::StaticClass(), TEXT("Less_DoubleDouble"), 1040, 1550);
+			Wire(Age, Spawning, TEXT("A"));
+			SetDefaultValue(P(Spawning, TEXT("B")), TEXT("3.0"));
+			auto* Continue = Math(TEXT("BooleanOR"), Follows, P(Spawning), 1360, 1320);
+			auto* Check = Seq(Class->GetValidCastPin(), 900, 780);
+			Wire(If(Check->GetThenPinGivenIndex(0), Continue, 1450, 380), Timer, K::PN_Execute);
+			Exec = If(Check->GetThenPinGivenIndex(1), Follows, 1650, 780);
+			auto* Disabled = P(Call(USkeletalMeshComponent::StaticClass(), TEXT("GetDisablePostProcessBlueprint"), 1850, 1130, Body));
+			Exec = If(Exec, Disabled, 2010, 780);
+
+			// Replay the proxy's own resolved choices. Hidden companions keep their
+			// material refresh pending and never force an actor or component visible.
+			auto* Visible = Keep(SpawnBranch(G, FVector2D(3340, Y + 780)));
+			Wire(Exec, Visible, K::PN_Execute);
+			Wire(Showing(Actor, Body, 2230), Visible, K::PN_Condition);
+			Set(P(Visible, K::PN_Else), Dirty, nullptr, 3700, 1240, TEXT("true"));
+			Exec = Set(P(Visible, K::PN_Then), Mesh, Body, 3660, 780);
+			auto* Dispatch = Seq(Exec, 4010, 780, 3);
+			auto* Changed = If(Dispatch->GetThenPinGivenIndex(0), Get(Dirty, 4250, 690), 4430, 400);
+			Set(Invoke(Changed, Effects, 4770, 400), Dirty, nullptr, 5120, 400, TEXT("false"));
+			Invoke(Dispatch->GetThenPinGivenIndex(1), Slots, 4440, 930);
+			Set(Dispatch->GetThenPinGivenIndex(2), Mesh, nullptr, 4450, 1340);
+		}
+
 		void BuildScan(UEdGraphPin* Start)
 		{
 			// Refresh membership separately from input. Keep invisible dialogue
@@ -332,6 +395,33 @@ namespace SPPlotDriver
 		}
 	};
 
+	static bool InstallFollow(UAnimBlueprint* BP, UEdGraphNode_Comment* Driver, FSPBlueprintToggleGeneratorResult& Result)
+	{
+		auto* Graph = Driver->GetGraph();
+		if (FindEvent(Graph, FollowTick) || !FindEvent(Graph, Effects) || !FindEvent(Graph, Slots))
+		{
+			Result.Errors.Add(TEXT("Cannot install companion visibility. Check SP_FollowTick, SP_PlotEffects and SP_PlotSlots."));
+			return false;
+		}
+		const int32 Y = FindNextLayoutBaseY(Graph);
+		FBuilder B{Graph, BP, Result, {}, nullptr, Y};
+		B.BuildFollow();
+		auto* Box = SpawnCommentBox(Graph, TEXT("SP Follow Companion"), FVector2D(-2870, Y - 180),
+			FVector2D(8730, 2670), FLinearColor(.04f, .17f, .21f));
+		if (!Box) Result.Errors.Add(TEXT("Cannot create the companion visibility comment box."));
+		if (!Result.Errors.IsEmpty())
+		{
+			if (Box) Graph->RemoveNode(Box);
+			for (auto* Node : B.Nodes) Graph->RemoveNode(Node);
+			return false;
+		}
+		AddNodesToComment(Box, B.Nodes);
+		Driver->Modify();
+		Driver->NodeComment = Label;
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+		return true;
+	}
+
 	// Fresh graphs and upgrades share this insertion point. Preserve the existing
 	// clock, panel and effect listeners. Comment membership is not serialized,
 	// so identify the Found.Clear -> PlotActor cast edge by its pins.
@@ -388,9 +478,8 @@ namespace SPPlotDriver
 		}
 		AddNodesToComment(Box, B.Nodes);
 		Driver->Modify();
-		Driver->NodeComment = Label;
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
-		return true;
+		Driver->NodeComment = SceneLabel;
+		return InstallFollow(BP, Driver, Result);
 	}
 
 	bool Install(UAnimBlueprint* BP, FSPBlueprintToggleGeneratorResult& Result)
@@ -403,7 +492,8 @@ namespace SPPlotDriver
 		{
 			auto* Box = Cast<UEdGraphNode_Comment>(Node);
 			if (!Box) continue;
-			if (Box->NodeComment == Label && FindEvent(Graph, Tick)) return true;
+			if (Box->NodeComment == Label && FindEvent(Graph, Tick) && FindEvent(Graph, FollowTick)) return true;
+			if (Box->NodeComment == SceneLabel && FindEvent(Graph, Tick)) return InstallFollow(BP, Box, Result);
 			if (Box->NodeComment == LegacyLabel && FindEvent(Graph, Tick)) Legacy = Box;
 		}
 		auto* Macros = LoadObject<UBlueprint>(nullptr, TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));

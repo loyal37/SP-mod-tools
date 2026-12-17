@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 10,
-	"VersionName": "1.1.8",
+	"Version": 11,
+	"VersionName": "1.1.9",
 	"FriendlyName": "SP Blueprint Toggle Tool",
 	"Description": "Editor tools for generating Blueprint toggles, assigning skeletal mesh slot materials, building four-texture material instances, and exporting selected cooked assets.",
 	"Category": "SP Mod Tools",
