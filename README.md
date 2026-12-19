@@ -1,8 +1,8 @@
 # SP Blueprint Toggle Tool
 
-Build character appearance controls for SilverPalace in Unreal Editor. Bind keys to outfit parts, materials and textures, save your choices, and keep them in sync across the open world, team preview and supported real-time dialogue scenes.
+Build character appearance controls for SilverPalace in Unreal Editor. Bind keys to outfit parts, materials and textures. Your choices carry over to team previews, supported real-time dialogue scenes, matching NPCs and following companions.
 
-**[Download v1.1.7 for Win64](https://github.com/loyal37/SP-mod-tools/releases/download/v1.1.7/SPBlueprintToggleTool-1.1.7-UE5.4-Win64.zip)** · [Release notes](https://github.com/loyal37/SP-mod-tools/releases/tag/v1.1.7) · [Full plugin guide](SPBlueprintToggleTool/README.md)
+**[Download v1.1.9 for Win64](https://github.com/loyal37/SP-mod-tools/releases/download/v1.1.9/SPBlueprintToggleTool-1.1.9-UE5.4-Win64.zip)** · [Release notes](https://github.com/loyal37/SP-mod-tools/releases/tag/v1.1.9) · [Full plugin guide](SPBlueprintToggleTool/README.md)
 
 ## Install
 
@@ -17,13 +17,12 @@ The plugin descriptor should be at `<Project>/Plugins/SP mod tools/SPBlueprintTo
 
 ## Upgrade an existing character
 
-### Restore companion outfits
+### Upgrade from v1.1.7 or v1.1.8
 
-Version 1.1.9 adds [outfit recovery for following companions](SPBlueprintToggleTool/README.md#following-companions). Recompile the **Toggle Tree** or regenerate standalone switches, save the Animation Blueprint and recook it. Companions use their own saved choices even when the original playable character leaves the party.
+Recompile the character's **Toggle Tree** or regenerate its standalone switches once. Save, cook and package the updated Animation Blueprint. Keep the existing clock and SaveGame Blueprints in your mod. You can reuse your panel if the switches and their options have not changed.
 
-### Sync the player and scene NPCs
-
-With the 1.1.8 plugin, compile the character's **Toggle Tree** or regenerate its standalone switches, then save and recook the Animation Blueprint. Visible [scene NPCs](SPBlueprintToggleTool/README.md#scene-npcs) with the same body mesh follow the player's outfit and material choices. Keep the existing clock and SaveGame Blueprints in the mod. An unchanged 1.1.7 panel can stay in place.
+- **[Scene NPCs](SPBlueprintToggleTool/README.md#scene-npcs)** with the same body mesh as the player mirror the player's outfit, materials and textures while visible.
+- **[Following companions](SPBlueprintToggleTool/README.md#following-companions)** restore their own saved outfit even when the game removes the playable character and suspends post-process animation updates.
 
 ### Keep outfits in sync during dialogue
 
